@@ -1,3 +1,4 @@
+import org.portablescala.sbtplatformdeps.PlatformDepsPlugin.autoImport._
 import sbt._
 
 object Dependencies {
@@ -15,6 +16,7 @@ object Dependencies {
   val scalatestVersion           = "3.2.20"
   val catsEffectTestingVersion   = "1.8.0"
   val mockServerVersion          = "5.15.0"
+  val munitCatsEffectVersion     = "2.2.1"
 
   lazy val pollingBotDependencies = Seq(
     "org.typelevel"           %% "cats-effect"                % catsEffectVersion,
@@ -39,6 +41,20 @@ object Dependencies {
     "org.mock-server" % "mockserver-client-java"          % mockServerVersion          % Test,
     "org.typelevel"  %% "cats-effect-testing-scalatest"   % catsEffectTestingVersion   % Test,
     "org.typelevel"  %% "cats-effect-laws"                % catsEffectVersion          % Test
+  )
+
+  lazy val lambdaIngestDependencies = Def.setting(
+    Seq(
+      "org.typelevel" %%% "cats-effect"  % catsEffectVersion,
+      "io.circe"      %%% "circe-core"   % circeVersion,
+      "io.circe"      %%% "circe-parser" % circeVersion
+    )
+  )
+
+  lazy val lambdaIngestTestDependencies = Def.setting(
+    Seq(
+      "org.typelevel" %%% "munit-cats-effect" % munitCatsEffectVersion % Test
+    )
   )
 
 }
