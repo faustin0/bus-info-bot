@@ -1,22 +1,23 @@
 import sbt._
 
 object Dependencies {
-//  val http4sVersion              = "0.21.3"
-  val catsVersion                = "3.5.7"
-  val http4sVersion              = "0.23.30"
-  val testcontainersScalaVersion = "0.41.5"
-  val kindProjectorV             = "0.13.3"
+  val catsEffectVersion          = "3.7.1"
+  val http4sVersion              = "0.23.39"
+  val testcontainersScalaVersion = "0.44.1"
+  val kindProjectorV             = "0.13.4"
   val betterMonadicForV          = "0.3.1"
-  val circeVersion               = "0.14.10"
-  val dynamodbVersion            = "2.29.50"
-  val log4catsVersion            = "2.7.0"
-  val logbackVersion             = "1.2.11"
+  val circeVersion               = "0.14.17"
+  val dynamodbVersion            = "2.60.4"
+  val log4catsVersion            = "2.8.0"
   val canoeVersion               = "0.6.0"
-  val fs2Version                 = "3.11.0"
-  val log4j2Version              = "2.24.3"
+  val fs2Version                 = "3.16.0"
+  val log4j2Version              = "2.26.1"
+  val scalatestVersion           = "3.2.20"
+  val catsEffectTestingVersion   = "1.8.0"
+  val mockServerVersion          = "5.15.0"
 
   lazy val dependencies = Seq(
-    "org.typelevel"           %% "cats-effect"                % catsVersion,
+    "org.typelevel"           %% "cats-effect"                % catsEffectVersion,
     "org.http4s"              %% "http4s-dsl"                 % http4sVersion,
     "org.http4s"              %% "http4s-ember-client"        % http4sVersion,
     "org.http4s"              %% "http4s-circe"               % http4sVersion,
@@ -28,16 +29,16 @@ object Dependencies {
     "org.typelevel"           %% "log4cats-slf4j"             % log4catsVersion,
     "org.apache.logging.log4j" % "log4j-layout-template-json" % log4j2Version % Runtime,
     "org.apache.logging.log4j" % "log4j-api"                  % log4j2Version % Runtime,
-    "org.apache.logging.log4j" % "log4j-slf4j-impl"           % log4j2Version % Runtime
+    "org.apache.logging.log4j" % "log4j-slf4j2-impl"          % log4j2Version % Runtime
   )
 
   lazy val testDependencies = Seq(
-    "org.scalatest"  %% "scalatest"                       % "3.2.19"                   % Test,
+    "org.scalatest"  %% "scalatest"                       % scalatestVersion           % Test,
     "com.dimafeng"   %% "testcontainers-scala-mockserver" % testcontainersScalaVersion % Test,
     "com.dimafeng"   %% "testcontainers-scala-scalatest"  % testcontainersScalaVersion % Test,
-    "org.mock-server" % "mockserver-client-java"          % "5.13.2"                   % Test,
-    "org.typelevel"  %% "cats-effect-testing-scalatest"   % "1.6.0"                    % Test,
-    "org.typelevel"  %% "cats-effect-laws"                % catsVersion                % Test
+    "org.mock-server" % "mockserver-client-java"          % mockServerVersion          % Test,
+    "org.typelevel"  %% "cats-effect-testing-scalatest"   % catsEffectTestingVersion   % Test,
+    "org.typelevel"  %% "cats-effect-laws"                % catsEffectVersion          % Test
   )
 
 }
