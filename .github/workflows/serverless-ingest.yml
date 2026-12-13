@@ -1,0 +1,139 @@
+name: Serverless Ingest CI/CD
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'modules/lambda-ingest/**'
+      - 'infra/**'
+      - 'build.sbt'
+      - 'project/**'
+      - '.scalafmt.conf'
+      - '.github/workflows/serverless-ingest.yml'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'modules/lambda-ingest/**'
+      - 'infra/**'
+      - 'build.sbt'
+      - 'project/**'
+      - '.scalafmt.conf'
+      - '.github/workflows/serverless-ingest.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: serverless-ingest-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build-and-test:
+    name: Build, Test & Package lambda-ingest
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: sbt
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Format check, test, and fullLinkJS
+        run: sbt lambda-ingest/scalafmtCheckAll lambda-ingest/test lambda-ingest/fullLinkJS
+
+      - name: Package lambda-ingest.zip
+        run: |
+          INDEX_MJS=$(find modules/lambda-ingest/target -path '*/lambda-ingest-opt/index.mjs' -print -quit)
+          if [ -z "$INDEX_MJS" ]; then
+            echo "ERROR: index.mjs not found after fullLinkJS" >&2
+            exit 1
+          fi
+          zip -j lambda-ingest.zip "$INDEX_MJS"
+          unzip -l lambda-ingest.zip
+
+      - name: Upload lambda-ingest.zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lambda-ingest.zip
+          path: lambda-ingest.zip
+          if-no-files-found: error
+
+  terraform:
+    name: Terraform Plan / Apply
+    needs: build-and-test
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'eu-central-1' }}
+      TF_STATE_KEY: ${{ vars.TF_STATE_KEY || 'bus-info-bot/serverless-ingest/terraform.tfstate' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download lambda-ingest.zip artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: lambda-ingest.zip
+          path: ${{ github.workspace }}
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '~> 1.11'
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_TERRAFORM_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Terraform Format Check
+        working-directory: infra
+        run: terraform fmt -check -recursive
+
+      - name: Terraform Init
+        working-directory: infra
+        run: |
+          terraform init -input=false \
+            -backend-config="bucket=${{ secrets.TF_STATE_BUCKET }}" \
+            -backend-config="key=${{ env.TF_STATE_KEY }}" \
+            -backend-config="region=${{ env.AWS_REGION }}"
+
+      - name: Terraform Validate
+        working-directory: infra
+        run: terraform validate
+
+      - name: Terraform Plan (Pull Request)
+        if: github.event_name == 'pull_request'
+        working-directory: infra
+        run: |
+          terraform plan -input=false \
+            -var="aws_region=${{ env.AWS_REGION }}" \
+            -var="lambda_zip_path=${{ github.workspace }}/lambda-ingest.zip" \
+            -var="telegram_webhook_secret_token=${{ secrets.TELEGRAM_WEBHOOK_SECRET_TOKEN }}" \
+            -var="alert_email=${{ vars.ALERT_EMAIL }}"
+
+      - name: Terraform Apply (Main)
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        working-directory: infra
+        run: |
+          terraform apply -auto-approve -input=false \
+            -var="aws_region=${{ env.AWS_REGION }}" \
+            -var="lambda_zip_path=${{ github.workspace }}/lambda-ingest.zip" \
+            -var="telegram_webhook_secret_token=${{ secrets.TELEGRAM_WEBHOOK_SECRET_TOKEN }}" \
+            -var="alert_email=${{ vars.ALERT_EMAIL }}"
