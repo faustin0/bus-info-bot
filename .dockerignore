@@ -6,7 +6,7 @@
 *.log
 
 **/.idea
-target/
+**/target/
 
 Dockerfile
 LICENSE

@@ -16,7 +16,7 @@ object Dependencies {
   val catsEffectTestingVersion   = "1.8.0"
   val mockServerVersion          = "5.15.0"
 
-  lazy val dependencies = Seq(
+  lazy val pollingBotDependencies = Seq(
     "org.typelevel"           %% "cats-effect"                % catsEffectVersion,
     "org.http4s"              %% "http4s-dsl"                 % http4sVersion,
     "org.http4s"              %% "http4s-ember-client"        % http4sVersion,
@@ -32,7 +32,7 @@ object Dependencies {
     "org.apache.logging.log4j" % "log4j-slf4j2-impl"          % log4j2Version % Runtime
   )
 
-  lazy val testDependencies = Seq(
+  lazy val pollingBotTestDependencies = Seq(
     "org.scalatest"  %% "scalatest"                       % scalatestVersion           % Test,
     "com.dimafeng"   %% "testcontainers-scala-mockserver" % testcontainersScalaVersion % Test,
     "com.dimafeng"   %% "testcontainers-scala-scalatest"  % testcontainersScalaVersion % Test,
