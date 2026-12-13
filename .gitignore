@@ -4,3 +4,10 @@
 **/.idea
 **/target
 .bsp/
+
+infra/.terraform/
+infra/.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+*.tfvars
+lambda-ingest.zip
