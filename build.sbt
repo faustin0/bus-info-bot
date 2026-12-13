@@ -13,8 +13,7 @@ inThisBuild(
   )
 )
 
-// General Settings
-lazy val commonSettings = Seq(
+lazy val scala213Settings = Seq(
   scalaVersion := "2.13.18",
   addCompilerPlugin("org.typelevel" %% "kind-projector"     % kindProjectorV cross CrossVersion.full),
   addCompilerPlugin("com.olegpy"    %% "better-monadic-for" % betterMonadicForV),
@@ -25,16 +24,23 @@ lazy val commonSettings = Seq(
     "-language:postfixOps",
     "-language:higherKinds",
     "-Xfatal-warnings"
-  ),
-  libraryDependencies ++= dependencies ++ testDependencies
+  )
 )
 
-lazy val root = project
-  .in(file("."))
+lazy val root = (project in file("."))
+  .aggregate(pollingBot)
+  .settings(
+    name           := "bus-info-bot",
+    publish / skip := true
+  )
+
+lazy val pollingBot = Project("polling-bot", file("modules/polling-bot"))
   .enablePlugins(LauncherJarPlugin)
   .settings(
-    commonSettings,
-    name                    := "bus-info-bot",
+    scala213Settings,
+    name                    := "polling-bot",
+    executableScriptName    := "bus-info-bot",
     Test / fork             := true,
-    Universal / packageName := "bus-info-bot"
+    Universal / packageName := "bus-info-bot",
+    libraryDependencies ++= pollingBotDependencies ++ pollingBotTestDependencies
   )
