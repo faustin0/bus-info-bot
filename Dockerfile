@@ -1,4 +1,4 @@
-FROM sbtscala/scala-sbt:graalvm-community-21.0.1_1.9.8_2.13.12 AS builder
+FROM sbtscala/scala-sbt:graalvm-community-21.0.2_1.12.11_2.13.18 AS builder
 
 WORKDIR /code
 COPY . /code
