@@ -1,15 +1,19 @@
 import Dependencies._
+import org.scalajs.jsenv.nodejs.NodeJSEnv
+import org.scalajs.linker.interface.OutputPatterns
+import org.typelevel.sbt.tpolecat._
 
 inThisBuild(
   List(
-    version              := "0.1.0-SNAPSHOT",
-    organization         := "dev.faustin0",
-    developers           := List(
+    version                    := "0.1.0-SNAPSHOT",
+    organization               := "dev.faustin0",
+    developers                 := List(
       Developer("faustin0", "Fausto Di Natale", "", url("https://github.com/faustin0"))
     ),
-    homepage             := Some(url("https://github.com/faustin0/bus-info-bot")),
+    homepage                   := Some(url("https://github.com/faustin0/bus-info-bot")),
     licenses += ("MIT", url("http://opensource.org/licenses/MIT")),
-    pomIncludeRepository := { _ => false }
+    pomIncludeRepository       := { _ => false },
+    tpolecatDefaultOptionsMode := CiMode
   )
 )
 
@@ -27,14 +31,23 @@ lazy val scala213Settings = Seq(
   )
 )
 
+lazy val scala3JsSettings = Seq(
+  scalaVersion                    := "3.3.9",
+  scalaJSUseMainModuleInitializer := false,
+  scalaJSLinkerConfig ~= (_.withModuleKind(ModuleKind.ESModule)
+    .withOutputPatterns(OutputPatterns.fromJSFile("index.mjs")))
+)
+
 lazy val root = (project in file("."))
-  .aggregate(pollingBot)
+  .disablePlugins(TpolecatPlugin)
+  .aggregate(pollingBot, lambdaIngest)
   .settings(
     name           := "bus-info-bot",
     publish / skip := true
   )
 
 lazy val pollingBot = Project("polling-bot", file("modules/polling-bot"))
+  .disablePlugins(TpolecatPlugin)
   .enablePlugins(LauncherJarPlugin)
   .settings(
     scala213Settings,
@@ -43,4 +56,17 @@ lazy val pollingBot = Project("polling-bot", file("modules/polling-bot"))
     Test / fork             := true,
     Universal / packageName := "bus-info-bot",
     libraryDependencies ++= pollingBotDependencies ++ pollingBotTestDependencies
+  )
+
+lazy val lambdaIngest = Project("lambda-ingest", file("modules/lambda-ingest"))
+  .enablePlugins(ScalaJSPlugin, TpolecatPlugin)
+  .settings(
+    scala3JsSettings,
+    name         := "lambda-ingest",
+    Test / jsEnv := new NodeJSEnv(
+      NodeJSEnv
+        .Config()
+        .withArgs(List("--import", (baseDirectory.value / "src/test/js/register-aws-stub.mjs").toURI.toString))
+    ),
+    libraryDependencies ++= lambdaIngestDependencies.value ++ lambdaIngestTestDependencies.value
   )
