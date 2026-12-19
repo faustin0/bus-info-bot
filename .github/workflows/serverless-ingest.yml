@@ -76,6 +76,7 @@ jobs:
     permissions:
       id-token: write
       contents: read
+      pull-requests: write
 
     env:
       AWS_REGION: ${{ vars.AWS_REGION || 'eu-central-1' }}
@@ -99,7 +100,7 @@ jobs:
       - name: Configure AWS credentials via OIDC
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ secrets.AWS_TERRAFORM_ROLE_ARN }}
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Terraform Format Check
@@ -111,7 +112,6 @@ jobs:
         run: |
           terraform init -input=false \
             -backend-config="bucket=${{ secrets.TF_STATE_BUCKET }}" \
-            -backend-config="key=${{ env.TF_STATE_KEY }}" \
             -backend-config="region=${{ env.AWS_REGION }}"
 
       - name: Terraform Validate
