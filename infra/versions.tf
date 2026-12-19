@@ -10,7 +10,7 @@ terraform {
 
   # Partial configuration: pass bucket, and region via -backend-config at init time.
   backend "s3" {
-    key = "bus-info-bot/serverless-ingest/terraform.tfstate"
+    key          = "bus-info-bot/serverless-ingest/terraform.tfstate"
     use_lockfile = true
     encrypt      = true
   }
