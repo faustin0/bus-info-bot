@@ -53,7 +53,7 @@ data "aws_iam_policy_document" "lambda_assume_role" {
 }
 
 resource "aws_iam_role" "lambda_ingest" {
-  name               = "${local.lambda_function_name}-role"
+  name               = "tf-${local.lambda_function_name}-role"
   assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
 }
 
@@ -76,10 +76,14 @@ data "aws_iam_policy_document" "lambda_ingest_permissions" {
   }
 }
 
-resource "aws_iam_role_policy" "lambda_ingest" {
-  name   = "${local.lambda_function_name}-policy"
-  role   = aws_iam_role.lambda_ingest.id
+resource "aws_iam_policy" "lambda_ingest" {
+  name   = "tf-${local.lambda_function_name}-policy"
   policy = data.aws_iam_policy_document.lambda_ingest_permissions.json
+}
+
+resource "aws_iam_role_policy_attachment" "lambda_ingest" {
+  role       = aws_iam_role.lambda_ingest.name
+  policy_arn = aws_iam_policy.lambda_ingest.arn
 }
 
 # ------------------------------------------------------------------------------
@@ -106,7 +110,7 @@ resource "aws_lambda_function" "ingest" {
 
   depends_on = [
     aws_cloudwatch_log_group.lambda_ingest,
-    aws_iam_role_policy.lambda_ingest,
+    aws_iam_role_policy_attachment.lambda_ingest,
   ]
 }
 
