@@ -18,7 +18,7 @@ final class WebhookHandler[F[_]: MonadThrow](
         case Right(meta) =>
           val message = SqsMessage(
             body = request.rawBody,
-            groupId = meta.chatId,
+            groupId = meta.chatId.getOrElse(s"update-${meta.updateId}"),
             deduplicationId = meta.updateId.toString
           )
           publisher

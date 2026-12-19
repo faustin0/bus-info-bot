@@ -1,6 +1,7 @@
 package dev.faustin0.bus.bot.ingest
 
 import io.circe.{ Decoder, Encoder, Json }
+import io.circe.derivation.{ Configuration, ConfiguredDecoder }
 
 final case class SqsMessage(
   body: String,
@@ -29,28 +30,20 @@ object HttpResponse:
   }
 
 final case class LambdaUrlEvent(
-  headers: Map[String, String],
+  headers: Map[String, String] = Map.empty,
   body: Option[String],
-  isBase64Encoded: Boolean
+  isBase64Encoded: Boolean = false
 )
 
 object LambdaUrlEvent:
 
-  given Decoder[LambdaUrlEvent] = Decoder.instance { cursor =>
-    for
-      headers         <- cursor.downField("headers").as[Option[Map[String, String]]].map(_.getOrElse(Map.empty))
-      body            <- cursor.downField("body").as[Option[String]]
-      isBase64Encoded <- cursor.downField("isBase64Encoded").as[Option[Boolean]].map(_.getOrElse(false))
-    yield LambdaUrlEvent(
-      headers = headers,
-      body = body,
-      isBase64Encoded = isBase64Encoded
-    )
-  }
+  private given Configuration = Configuration.default.withDefaults
+
+  given Decoder[LambdaUrlEvent] = ConfiguredDecoder.derived
 
 final case class TelegramMeta(
   updateId: Long,
-  chatId: String
+  chatId: Option[String]
 )
 
 enum ParseError:

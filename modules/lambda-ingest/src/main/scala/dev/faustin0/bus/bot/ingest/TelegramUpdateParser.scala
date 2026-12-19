@@ -1,38 +1,39 @@
 package dev.faustin0.bus.bot.ingest
 
-import io.circe.{ ACursor, HCursor }
-import io.circe.parser.parse as parseJson
+import cats.data.NonEmptyList
+import cats.syntax.all.*
+import io.circe.{ Decoder, DecodingFailure, ParsingFailure }
+import io.circe.parser.decode
 
 object TelegramUpdateParser:
 
-  private val chatIdPaths: List[List[String]] = List(
-    List("message", "chat", "id"),
-    List("edited_message", "chat", "id"),
-    List("callback_query", "message", "chat", "id"),
-    List("my_chat_member", "chat", "id"),
-    List("channel_post", "chat", "id"),
-    List("edited_channel_post", "chat", "id"),
-    List("inline_query", "from", "id"),
-    List("callback_query", "from", "id")
-  )
+  private val entityId: Decoder[String] =
+    Decoder[Long].map(_.toString).or(Decoder[String].ensure(_.nonEmpty, "empty id"))
+
+  private val chatId: Decoder[String] = entityId.at("id").at("chat")
+  private val fromId: Decoder[String] = entityId.at("id").at("from")
+
+  private val chatIdDecoder: Decoder[Option[String]] =
+    NonEmptyList
+      .of(
+        chatId.at("message"),
+        chatId.at("edited_message"),
+        chatId.at("message").at("callback_query"),
+        chatId.at("my_chat_member"),
+        chatId.at("channel_post"),
+        chatId.at("edited_channel_post"),
+        fromId.at("inline_query"),
+        fromId.at("callback_query")
+      )
+      .reduceLeft(_ or _)
+      .map(Some(_))
+      .handleError(_ => None)
+
+  private given Decoder[TelegramMeta] =
+    (Decoder[Long].at("update_id"), chatIdDecoder).mapN(TelegramMeta.apply)
 
   def parse(rawBody: String): Either[ParseError, TelegramMeta] =
-    for
-      json     <- parseJson(rawBody).left.map(err => ParseError.InvalidJson(err.message))
-      cursor    = json.hcursor
-      updateId <- cursor.downField("update_id").as[Long].left.map(_ => ParseError.MissingUpdateId)
-      chatId    = extractChatId(cursor).getOrElse(s"fallback-$updateId")
-    yield TelegramMeta(updateId = updateId, chatId = chatId)
-
-  private def extractChatId(cursor: HCursor): Option[String] =
-    chatIdPaths.iterator
-      .map(path => extractId(cursor, path))
-      .collectFirst { case Some(id) => id }
-
-  private def extractId(cursor: HCursor, path: List[String]): Option[String] =
-    val target = path.foldLeft[ACursor](cursor)((acc, field) => acc.downField(field))
-    target
-      .as[Long]
-      .map(_.toString)
-      .toOption
-      .orElse(target.as[String].toOption.filter(_.nonEmpty))
+    decode[TelegramMeta](rawBody).leftMap {
+      case err: ParsingFailure => ParseError.InvalidJson(err.message)
+      case _: DecodingFailure  => ParseError.MissingUpdateId
+    }

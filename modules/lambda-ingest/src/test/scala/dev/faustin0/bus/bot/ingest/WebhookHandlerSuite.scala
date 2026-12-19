@@ -161,7 +161,7 @@ class WebhookHandlerSuite extends CatsEffectSuite:
     }
   }
 
-  test("uses fallback-<update_id> as groupId for unknown update types") {
+  test("uses update-<update_id> as groupId for unknown update types without a chat id") {
     val rawPayload = """{"update_id":777,"poll":{"id":"poll-1","question":"Which bus?"}}"""
     for
       h         <- makeHarness()
@@ -176,8 +176,27 @@ class WebhookHandlerSuite extends CatsEffectSuite:
       assertEquals(resp, HttpResponse(200, "OK"))
       assertEquals(
         published,
-        List(SqsMessage(body = rawPayload, groupId = "fallback-777", deduplicationId = "777"))
+        List(SqsMessage(body = rawPayload, groupId = "update-777", deduplicationId = "777"))
       )
+  }
+
+  test("returns None chatId when nested chat id fields have unexpected shapes") {
+    assertEquals(
+      TelegramUpdateParser.parse("""{"update_id":778,"message":{"chat":{"id":""}}}"""),
+      Right(TelegramMeta(updateId = 778L, chatId = None))
+    )
+    assertEquals(
+      TelegramUpdateParser.parse("""{"update_id":779,"message":"unexpected"}"""),
+      Right(TelegramMeta(updateId = 779L, chatId = None))
+    )
+    assertEquals(
+      TelegramUpdateParser.parse("""{"update_id":780,"callback_query":{"message":"unexpected","from":{"id":999}}}"""),
+      Right(TelegramMeta(updateId = 780L, chatId = Some("999")))
+    )
+    assertEquals(
+      TelegramUpdateParser.parse("""{"update_id":781,"message":{"chat":{"id":"chat-str"}}}"""),
+      Right(TelegramMeta(updateId = 781L, chatId = Some("chat-str")))
+    )
   }
 
   test("returns 200 Ignored and does not publish on malformed JSON") {

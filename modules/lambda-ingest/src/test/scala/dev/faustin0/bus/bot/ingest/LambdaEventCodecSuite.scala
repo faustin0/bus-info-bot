@@ -59,6 +59,14 @@ class LambdaEventCodecSuite extends CatsEffectSuite:
     assertEquals(result, Right(WebhookRequest(headers = Map.empty, rawBody = "")))
   }
 
+  test("handles null headers, body, and isBase64Encoded gracefully") {
+    val result = LambdaEventCodec.decodeRequest(
+      """{"headers":null,"body":null,"isBase64Encoded":null}""",
+      Base64Decoder.decodeUtf8
+    )
+    assertEquals(result, Right(WebhookRequest(headers = Map.empty, rawBody = "")))
+  }
+
   test("encodes HttpResponse as Lambda Function URL JSON response via Circe") {
     val encoded  = LambdaEventCodec.encodeResponse(HttpResponse(200, "OK"))
     val parsed   = parse(encoded)
