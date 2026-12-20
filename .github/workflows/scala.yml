@@ -30,13 +30,13 @@ jobs:
         uses: sbt/setup-sbt@v1
 
       - name: Format check, test, and package
-        run: sbt polling-bot/scalafmtCheckAll polling-bot/test polling-bot/Universal/packageBin
+        run: sbt ";polling-bot/scalafmtCheckAll; polling-bot/test; polling-bot/Universal/packageBin"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
           name: bus-info-bot.zip
-          path: modules/polling-bot/target/universal/bus-info-bot.zip
+          path: target/out/jvm/scala-*/polling-bot/universal/bus-info-bot.zip
           if-no-files-found: error
 
   Build-and-Push-Docker-Image:
