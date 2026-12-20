@@ -9,6 +9,8 @@ Guidelines for coding agents working in `bus-info-bot`.
 - `infra/`: Terraform stack for the serverless ingest resources.
 
 ## Coding Style & FP Idioms
+The compiler is your best friend, always strive for compile time safety and checks, instead of runtime ones.
+Enforce invariants at compile time.
 
 Always prefer high-level, idiomatic functional programming and built-in library combinators over low-level manual plumbing, imperative control flow, or throwaway boilerplate:
 
@@ -29,12 +31,14 @@ Always prefer high-level, idiomatic functional programming and built-in library 
 
 ## Verification
 
+This repo uses **sbt 2.x**, which runs the native thin client (`sbtn`) by default against a persistent background sbt server. Prefer plain `sbt ...` invocations so repeated compile/format/test cycles reuse the warm server for faster feedback (run `sbt shutdown` if you need to stop the background server, or fall back to `sbt --server ...` to run in the foreground if an environment blocks local IPC sockets). When chaining multiple tasks with `sbtn`, quote them as a single `;`-prefixed command string (`sbt ";cmd1; cmd2"`), since space-separated arguments are parsed as a single command line.
+
 Always format and test the affected module(s) after changes:
 
 ```bash
 # lambda-ingest (Scala 3 + Scala.js)
-sbt "lambda-ingest/scalafmtCheckAll" "lambda-ingest/test"
+sbt ";lambda-ingest/scalafmtCheckAll; lambda-ingest/test"
 
 # polling-bot (Scala 2.13 JVM)
-sbt "polling-bot/scalafmtCheckAll" "polling-bot/test"
+sbt ";polling-bot/scalafmtCheckAll; polling-bot/test"
 ```

@@ -12,11 +12,11 @@ Multi-module Scala repository migrating progressively from ECS long polling (`po
 
 ```bash
 # Legacy polling bot (Scala 2.13 JVM)
-sbt polling-bot/scalafmtCheckAll polling-bot/test polling-bot/stage
+sbt ";polling-bot/scalafmtCheckAll; polling-bot/test; polling-bot/stage"
 docker build .
 
 # Serverless ingest Lambda (Scala 3 + Scala.js)
-sbt lambda-ingest/scalafmtCheckAll lambda-ingest/test lambda-ingest/fullLinkJS
+sbt ";lambda-ingest/scalafmtCheckAll; lambda-ingest/test; lambda-ingest/fullLinkJS"
 ```
 
 ## Serverless Ingest Smoke Test (without touching production webhook)

@@ -58,11 +58,11 @@ jobs:
           node-version: '24'
 
       - name: Format check, test, and fullLinkJS
-        run: sbt lambda-ingest/scalafmtCheckAll lambda-ingest/test lambda-ingest/fullLinkJS
+        run: sbt ";lambda-ingest/scalafmtCheckAll; lambda-ingest/test; lambda-ingest/fullLinkJS"
 
       - name: Package lambda-ingest.zip
         run: |
-          INDEX_MJS=$(find modules/lambda-ingest/target -path '*/lambda-ingest-opt/index.mjs' -print -quit)
+          INDEX_MJS=$(find target/out -path '*/lambda-ingest-opt/index.mjs' -print -quit)
           if [ -z "$INDEX_MJS" ]; then
             echo "ERROR: index.mjs not found after fullLinkJS" >&2
             exit 1

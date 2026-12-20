@@ -1,17 +1,17 @@
-import Dependencies._
+import Dependencies.*
 import org.scalajs.jsenv.nodejs.NodeJSEnv
 import org.scalajs.linker.interface.OutputPatterns
-import org.typelevel.sbt.tpolecat._
+import org.typelevel.sbt.tpolecat.*
 
 inThisBuild(
   List(
     version                    := "0.1.0-SNAPSHOT",
     organization               := "dev.faustin0",
     developers                 := List(
-      Developer("faustin0", "Fausto Di Natale", "", url("https://github.com/faustin0"))
+      Developer("faustin0", "Fausto Di Natale", "", uri("https://github.com/faustin0"))
     ),
-    homepage                   := Some(url("https://github.com/faustin0/bus-info-bot")),
-    licenses += ("MIT", url("http://opensource.org/licenses/MIT")),
+    homepage                   := Some(uri("https://github.com/faustin0/bus-info-bot")),
+    licenses += License.MIT,
     pomIncludeRepository       := { _ => false },
     tpolecatDefaultOptionsMode := CiMode
   )
@@ -19,8 +19,8 @@ inThisBuild(
 
 lazy val scala213Settings = Seq(
   scalaVersion := "2.13.18",
-  addCompilerPlugin("org.typelevel" %% "kind-projector"     % kindProjectorV cross CrossVersion.full),
-  addCompilerPlugin("com.olegpy"    %% "better-monadic-for" % betterMonadicForV),
+  addCompilerPlugin(("org.typelevel" %% "kind-projector" % kindProjectorV).cross(CrossVersion.full)),
+  addCompilerPlugin("com.olegpy" %% "better-monadic-for" % betterMonadicForV),
   scalacOptions ++= Seq(
     "-feature",
     "-deprecation",
@@ -63,10 +63,12 @@ lazy val lambdaIngest = Project("lambda-ingest", file("modules/lambda-ingest"))
   .settings(
     scala3JsSettings,
     name         := "lambda-ingest",
-    Test / jsEnv := new NodeJSEnv(
-      NodeJSEnv
-        .Config()
-        .withArgs(List("--import", (baseDirectory.value / "src/test/js/register-aws-stub.mjs").toURI.toString))
+    Test / jsEnv := Def.uncached(
+      new NodeJSEnv(
+        NodeJSEnv
+          .Config()
+          .withArgs(List("--import", (baseDirectory.value / "src/test/js/register-aws-stub.mjs").toURI.toString))
+      )
     ),
-    libraryDependencies ++= lambdaIngestDependencies.value ++ lambdaIngestTestDependencies.value
+    libraryDependencies ++= lambdaIngestDependencies ++ lambdaIngestTestDependencies
   )

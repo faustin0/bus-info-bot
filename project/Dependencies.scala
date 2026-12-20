@@ -1,5 +1,4 @@
-import org.portablescala.sbtplatformdeps.PlatformDepsPlugin.autoImport._
-import sbt._
+import sbt.*
 
 object Dependencies {
   val catsEffectVersion          = "3.7.1"
@@ -43,18 +42,14 @@ object Dependencies {
     "org.typelevel"  %% "cats-effect-laws"                % catsEffectVersion          % Test
   )
 
-  lazy val lambdaIngestDependencies = Def.setting(
-    Seq(
-      "org.typelevel" %%% "cats-effect"  % catsEffectVersion,
-      "io.circe"      %%% "circe-core"   % circeVersion,
-      "io.circe"      %%% "circe-parser" % circeVersion
-    )
+  lazy val lambdaIngestDependencies = Seq(
+    "org.typelevel" %% "cats-effect"  % catsEffectVersion,
+    "io.circe"      %% "circe-core"   % circeVersion,
+    "io.circe"      %% "circe-parser" % circeVersion
   )
 
-  lazy val lambdaIngestTestDependencies = Def.setting(
-    Seq(
-      "org.typelevel" %%% "munit-cats-effect" % munitCatsEffectVersion % Test
-    )
+  lazy val lambdaIngestTestDependencies = Seq(
+    "org.typelevel" %% "munit-cats-effect" % munitCatsEffectVersion % Test
   )
 
 }
