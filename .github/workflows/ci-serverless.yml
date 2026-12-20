@@ -1,32 +1,31 @@
-name: Serverless Ingest CI/CD
+name: CI Serverless
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
     paths:
       - 'modules/lambda-ingest/**'
       - 'infra/**'
       - 'build.sbt'
       - 'project/**'
       - '.scalafmt.conf'
-      - '.github/workflows/serverless-ingest.yml'
+      - '.github/workflows/ci-serverless.yml'
   pull_request:
-    branches: [ main ]
+    branches: [main]
     paths:
       - 'modules/lambda-ingest/**'
       - 'infra/**'
       - 'build.sbt'
       - 'project/**'
       - '.scalafmt.conf'
-      - '.github/workflows/serverless-ingest.yml'
-  workflow_dispatch:
+      - '.github/workflows/ci-serverless.yml'
 
 permissions:
   contents: read
 
 concurrency:
-  group: serverless-ingest-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-serverless-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-and-test:
@@ -60,35 +59,38 @@ jobs:
       - name: Format check, test, and fullLinkJS
         run: sbt ";lambda-ingest/scalafmtCheckAll; lambda-ingest/test; lambda-ingest/fullLinkJS"
 
-      - name: Package lambda-ingest.zip
+      - name: Package dist/lambda-ingest.zip
         run: |
+          mkdir -p dist
           INDEX_MJS=$(find target/out -path '*/lambda-ingest-opt/index.mjs' -print -quit)
           if [ -z "$INDEX_MJS" ]; then
             echo "ERROR: index.mjs not found after fullLinkJS" >&2
             exit 1
           fi
-          zip -j lambda-ingest.zip "$INDEX_MJS"
-          unzip -l lambda-ingest.zip
+          zip -j dist/lambda-ingest.zip "$INDEX_MJS"
+          unzip -l dist/lambda-ingest.zip
 
-      - name: Upload lambda-ingest.zip artifact
+      - name: Upload temporary lambda-ingest.zip artifact
         uses: actions/upload-artifact@v7
         with:
           name: lambda-ingest.zip
-          path: lambda-ingest.zip
+          path: dist/lambda-ingest.zip
+          retention-days: 1
           if-no-files-found: error
 
-  terraform:
-    name: Terraform Plan / Apply
+  terraform-check:
+    name: Terraform Format, Validate & Plan
     needs: build-and-test
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra
     permissions:
       id-token: write
       contents: read
-      pull-requests: write
 
     env:
       AWS_REGION: ${{ vars.AWS_REGION || 'eu-central-1' }}
-      TF_STATE_KEY: ${{ vars.TF_STATE_KEY || 'bus-info-bot/serverless-ingest/terraform.tfstate' }}
 
     steps:
       - name: Checkout
@@ -98,12 +100,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           name: lambda-ingest.zip
-          path: ${{ github.workspace }}
-
-      - name: Set up Terraform
-        uses: hashicorp/setup-terraform@v4
-        with:
-          terraform_version: '~> 1.11'
+          path: infra/dist
 
       - name: Configure AWS credentials via OIDC
         uses: aws-actions/configure-aws-credentials@v6
@@ -111,37 +108,29 @@ jobs:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: '1.11.4'
+
       - name: Terraform Format Check
-        working-directory: infra
         run: terraform fmt -check -recursive
 
       - name: Terraform Init
-        working-directory: infra
         run: |
           terraform init -input=false \
             -backend-config="bucket=${{ secrets.TF_STATE_BUCKET }}" \
             -backend-config="region=${{ env.AWS_REGION }}"
 
       - name: Terraform Validate
-        working-directory: infra
         run: terraform validate
 
       - name: Terraform Plan (Pull Request)
         if: github.event_name == 'pull_request'
-        working-directory: infra
-        run: |
-          terraform plan -input=false \
-            -var="aws_region=${{ env.AWS_REGION }}" \
-            -var="lambda_zip_path=${{ github.workspace }}/lambda-ingest.zip" \
-            -var="telegram_webhook_secret_token=${{ secrets.TELEGRAM_WEBHOOK_SECRET_TOKEN }}" \
-            -var="alert_email=${{ vars.ALERT_EMAIL }}"
-
-      - name: Terraform Apply (Main)
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-        working-directory: infra
-        run: |
-          terraform apply -auto-approve -input=false \
-            -var="aws_region=${{ env.AWS_REGION }}" \
-            -var="lambda_zip_path=${{ github.workspace }}/lambda-ingest.zip" \
-            -var="telegram_webhook_secret_token=${{ secrets.TELEGRAM_WEBHOOK_SECRET_TOKEN }}" \
-            -var="alert_email=${{ vars.ALERT_EMAIL }}"
+        env:
+          TF_VAR_aws_region: ${{ env.AWS_REGION }}
+          TF_VAR_lambda_zip_path: dist/lambda-ingest.zip
+          TF_VAR_telegram_webhook_secret_token: ${{ secrets.TELEGRAM_WEBHOOK_SECRET_TOKEN }}
+          TF_VAR_alert_email: ${{ vars.ALERT_EMAIL }}
+          TF_VAR_app_version: pr-${{ github.event.pull_request.number }}
+        run: terraform plan -input=false -no-color

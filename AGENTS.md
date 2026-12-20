@@ -19,9 +19,16 @@ Always prefer high-level, idiomatic functional programming and built-in library 
   - Decode directly into domain models whenever combinators express the extraction cleanly.
 - **Cats & Cats Effect**:
   - Use `cats.syntax.all.*` and standard typeclass combinators (`mapN`, `tupled`, `foldK`, `<+>`, `leftMap`, `as`, `void`, `widen`, `handleError`, `handleErrorWith`) instead of ad-hoc patterns like `.flatten.headOption` or manual `match` boilerplate.
+  - Prefer standard Cats Effect capability typeclasses (`Clock[F]`, `Console[F]`, `Env[F]`) over passing ad-hoc effectful functions (e.g., `nowIso: F[String]`).
   - Prefer total data structures and operations (e.g., `NonEmptyList.of(...).reduceLeft(...)` instead of partial `List.reduceLeft`).
 - **Keep dependencies lean in `lambda-ingest`**:
   - `lambda-ingest` targets Scala.js on AWS Lambda (`nodejs24.x`). Leverage what `cats-effect` / `cats-core` and `circe-core` already provide before adding new libraries.
+  - Note that Scala.js `javalib` does not include `java.time.*` (so `Clock[F].realTimeInstant` is unavailable without `scala-java-time`); use `Clock[F].realTime` with built-in JS `Date` APIs instead of adding `scala-java-time`.
+  - **Document lean workarounds inline**: Whenever you use a shortcut, runtime-native API, or lightweight test stub specifically to avoid pulling in an extra dependency or bloating the bundle, add a concise inline comment explaining why.
+
+## Observability & Structured Logging
+
+- Follow the **OpenTelemetry (OTel) Logs Data Model and Semantic Conventions** for structured JSON logs in serverless modules (`timestamp`, `severity_text`, `severity_number`, `body`, `service.name`, `service.version`, and `exception.type` / `exception.message` / `exception.stacktrace` on errors) rather than inventing custom JSON field names.
 
 ## Domain Modeling & Boundaries
 
