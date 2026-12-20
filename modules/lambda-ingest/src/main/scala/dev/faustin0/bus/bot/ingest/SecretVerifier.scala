@@ -17,7 +17,7 @@ object SecretVerifier:
           )
         )
 
-  def constantTimeEquals(a: Array[Byte], b: Array[Byte]): Boolean =
+  private def constantTimeEquals(a: Array[Byte], b: Array[Byte]): Boolean =
     var diff   = a.length ^ b.length
     val maxLen = math.max(a.length, b.length)
     var i      = 0

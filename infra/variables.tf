@@ -37,3 +37,9 @@ variable "alert_email" {
   type        = string
   default     = ""
 }
+
+variable "app_version" {
+  description = "Deployed application version (Git tag or PR identifier)"
+  type        = string
+  default     = "dev"
+}

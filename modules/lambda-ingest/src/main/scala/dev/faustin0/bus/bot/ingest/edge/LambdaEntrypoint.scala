@@ -11,7 +11,6 @@ import scala.scalajs.js.annotation.JSExportTopLevel
 object LambdaEntrypoint:
 
   private lazy val sqsClient: SQSClient = new SQSClient()
-  private val logger: IngestLogger[IO]  = IngestLogger.console[IO]
 
   // Cached once per warm Lambda container
   private val handlerCache: Ref[IO, Option[WebhookHandler[IO]]] = Ref.unsafe(None)
@@ -23,6 +22,8 @@ object LambdaEntrypoint:
         for
           queueUrl    <- requireEnv("SQS_QUEUE_URL")
           secretToken <- requireEnv("TELEGRAM_WEBHOOK_SECRET_TOKEN")
+          appVersion  <- Env[IO].get("APP_VERSION")
+          logger       = IngestLogger.console[IO](appVersion)
           publisher    = SqsPublisherLive.live(sqsClient, queueUrl)
           handler      = new WebhookHandler[IO](secretToken, publisher, logger)
           _           <- handlerCache.set(Some(handler))

@@ -10,4 +10,7 @@ infra/.terraform.lock.hcl
 *.tfstate
 *.tfstate.*
 *.tfvars
+infra/tfplan
+dist/
+infra/dist/
 lambda-ingest.zip

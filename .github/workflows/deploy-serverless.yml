@@ -1,0 +1,132 @@
+name: Deploy Serverless
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to deploy or roll back to (e.g. v0.1.0)'
+        required: true
+        type: string
+
+concurrency:
+  group: terraform-deploy-prod
+  cancel-in-progress: false
+
+jobs:
+  build-and-attach:
+    name: Build & Attach Release Artifact
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.release.tag_name }}
+
+      - name: Cache sbt and Coursier dependencies
+        uses: coursier/cache-action@v9
+        with:
+          extraKey: lambda-ingest
+          extraFiles: '.scalafmt.conf'
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Set up sbt
+        uses: sbt/setup-sbt@v1
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - name: Build lambda-ingest (fullLinkJS)
+        run: sbt lambda-ingest/fullLinkJS
+
+      - name: Package dist/lambda-ingest.zip
+        run: |
+          mkdir -p dist
+          INDEX_MJS=$(find target/out -path '*/lambda-ingest-opt/index.mjs' -print -quit)
+          if [ -z "$INDEX_MJS" ]; then
+            echo "ERROR: index.mjs not found after fullLinkJS" >&2
+            exit 1
+          fi
+          zip -j dist/lambda-ingest.zip "$INDEX_MJS"
+          unzip -l dist/lambda-ingest.zip
+
+      - name: Attach lambda-ingest.zip to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$RELEASE_TAG" dist/lambda-ingest.zip --clobber
+
+  deploy:
+    name: Deploy Serverless Stack
+    needs: build-and-attach
+    if: always() && (needs.build-and-attach.result == 'success' || needs.build-and-attach.result == 'skipped')
+    runs-on: ubuntu-latest
+    environment: production
+    defaults:
+      run:
+        working-directory: infra
+    permissions:
+      id-token: write
+      contents: read
+
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'eu-central-1' }}
+      RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+
+      - name: Download immutable lambda-ingest.zip from GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ -z "$RELEASE_TAG" ]; then
+            echo "ERROR: Release tag is empty" >&2
+            exit 1
+          fi
+          gh release download "$RELEASE_TAG" -p "lambda-ingest.zip" -D dist
+          unzip -l dist/lambda-ingest.zip
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: '1.11.4'
+
+      - name: Terraform Init
+        run: |
+          terraform init -input=false \
+            -backend-config="bucket=${{ secrets.TF_STATE_BUCKET }}" \
+            -backend-config="region=${{ env.AWS_REGION }}"
+
+      - name: Terraform Plan
+        env:
+          TF_VAR_aws_region: ${{ env.AWS_REGION }}
+          TF_VAR_lambda_zip_path: dist/lambda-ingest.zip
+          TF_VAR_telegram_webhook_secret_token: ${{ secrets.TELEGRAM_WEBHOOK_SECRET_TOKEN }}
+          TF_VAR_alert_email: ${{ vars.ALERT_EMAIL }}
+          TF_VAR_app_version: ${{ env.RELEASE_TAG }}
+        run: terraform plan -input=false -out=tfplan -no-color
+
+      - name: Terraform Apply
+        run: terraform apply -input=false -no-color tfplan

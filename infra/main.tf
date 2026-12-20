@@ -103,9 +103,14 @@ resource "aws_lambda_function" "ingest" {
 
   environment {
     variables = {
+      APP_VERSION                   = var.app_version
       SQS_QUEUE_URL                 = aws_sqs_queue.bot_updates.url
       TELEGRAM_WEBHOOK_SECRET_TOKEN = var.telegram_webhook_secret_token
     }
+  }
+
+  tags = {
+    app_version = var.app_version
   }
 
   depends_on = [
