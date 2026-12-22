@@ -5,19 +5,39 @@ template: |
   $CHANGES
 categories:
   - title: '🚀 Features'
-    labels: ['feature', 'enhancement']
+    semver-increment: minor
+    when:
+      labels:
+        - 'feature'
+        - 'enhancement'
   - title: '🐛 Bug Fixes'
-    labels: ['fix', 'bug']
+    semver-increment: patch
+    when:
+      labels:
+        - 'fix'
+        - 'bug'
   - title: '📦 Dependencies'
-    labels: ['dependencies', 'scala-steward']
+    semver-increment: patch
+    when:
+      labels:
+        - 'dependencies'
+        - 'scala-steward'
   - title: '🧰 Maintenance'
-    labels: ['chore', 'infra']
+    semver-increment: patch
+    when:
+      labels:
+        - 'chore'
+        - 'infra'
+  - type: 'version-resolver'
+    semver-increment: major
+    when:
+      label: 'major'
+  - type: 'version-resolver'
+    semver-increment: minor
+    when:
+      label: 'minor'
+  - type: 'version-resolver'
+    semver-increment: patch
+    when:
+      label: 'patch'
 change-template: '- $TITLE (#$NUMBER) @$AUTHOR'
-version-resolver:
-  major:
-    labels: ['major']
-  minor:
-    labels: ['minor', 'feature', 'enhancement']
-  patch:
-    labels: ['patch', 'fix', 'bug', 'dependencies', 'scala-steward']
-  default: patch
