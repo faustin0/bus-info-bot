@@ -6,16 +6,22 @@ object SecretVerifier:
 
   private val HeaderName = "x-telegram-bot-api-secret-token"
 
-  def verify(headers: Map[String, String], expectedSecret: String): Boolean =
-    if expectedSecret.isEmpty then false
-    else
-      headers.collectFirst { case (k, v) if k.equalsIgnoreCase(HeaderName) => v }
-        .exists(provided =>
-          constantTimeEquals(
-            provided.getBytes(StandardCharsets.UTF_8),
-            expectedSecret.getBytes(StandardCharsets.UTF_8)
-          )
-        )
+  def verify(headers: Map[String, String], expectedSecret: String): Either[SecretVerificationError, Unit] =
+    for
+      _            <- Either.cond(expectedSecret.nonEmpty, (), SecretVerificationError.EmptyExpectedSecret)
+      provided     <- headers.collectFirst { case (k, v) if k.equalsIgnoreCase(HeaderName) => v }
+                        .toRight(SecretVerificationError.MissingHeader)
+      providedBytes = provided.getBytes(StandardCharsets.UTF_8)
+      expectedBytes = expectedSecret.getBytes(StandardCharsets.UTF_8)
+      _            <- Either.cond(
+                        constantTimeEquals(providedBytes, expectedBytes),
+                        (),
+                        SecretVerificationError.TokenMismatch(
+                          providedLength = providedBytes.length,
+                          expectedLength = expectedBytes.length
+                        )
+                      )
+    yield ()
 
   private def constantTimeEquals(a: Array[Byte], b: Array[Byte]): Boolean =
     var diff   = a.length ^ b.length

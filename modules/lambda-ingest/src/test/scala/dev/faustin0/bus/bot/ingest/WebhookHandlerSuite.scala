@@ -40,19 +40,26 @@ class WebhookHandlerSuite extends CatsEffectSuite:
       handler = new WebhookHandler[IO](validSecret, pub, logger)
     yield Harness(handler, queue, logger)
 
-  test("returns 403 and does not publish when secret token header is missing") {
+  test("returns 403, logs warning without leaking secret, and does not publish when secret token header is missing") {
     val body = """{"update_id":101,"message":{"chat":{"id":42},"text":"303"}}"""
     for
       h         <- makeHarness()
       resp      <- h.handler.handle(WebhookRequest(headers = Map.empty, rawBody = body))
       published <- h.queue.get
+      warns     <- h.logger.warns.get
+      errors    <- h.logger.errors.get
     yield
       assertEquals(resp, HttpResponse(403, "Forbidden"))
       assertEquals(published, Nil)
+      assertEquals(errors, Nil)
+      assertEquals(warns.size, 1)
+      assert(warns.head.contains("MissingHeader"))
+      assert(!warns.head.contains(validSecret))
   }
 
-  test("returns 403 and does not publish when secret token header is wrong") {
-    val body = """{"update_id":102,"message":{"chat":{"id":42},"text":"303"}}"""
+  test("returns 403, logs warning without leaking tokens, and does not publish when secret token header is wrong") {
+    val body         = """{"update_id":102,"message":{"chat":{"id":42},"text":"303"}}"""
+    val wrongSameLen = "super-secret-telegram-token-999"
     for
       h           <- makeHarness()
       respShort   <- h.handler.handle(
@@ -63,15 +70,41 @@ class WebhookHandlerSuite extends CatsEffectSuite:
                      )
       respSameLen <- h.handler.handle(
                        WebhookRequest(
-                         headers = Map("x-telegram-bot-api-secret-token" -> "super-secret-telegram-token-999"),
+                         headers = Map("x-telegram-bot-api-secret-token" -> wrongSameLen),
                          rawBody = body
                        )
                      )
       published   <- h.queue.get
+      warns       <- h.logger.warns.get
+      errors      <- h.logger.errors.get
     yield
       assertEquals(respShort, HttpResponse(403, "Forbidden"))
       assertEquals(respSameLen, HttpResponse(403, "Forbidden"))
       assertEquals(published, Nil)
+      assertEquals(errors, Nil)
+      assertEquals(warns.size, 2)
+      assert(warns(0).contains(s"TokenMismatch(5,${validSecret.length})"))
+      assert(warns(1).contains(s"TokenMismatch(${wrongSameLen.length},${validSecret.length})"))
+      assert(warns.forall(w => !w.contains(validSecret) && !w.contains(wrongSameLen) && !w.contains("wrong")))
+  }
+
+  test("SecretVerifier returns typed failures for empty expected secret, missing header, and mismatch") {
+    assertEquals(
+      SecretVerifier.verify(Map("x-telegram-bot-api-secret-token" -> validSecret), ""),
+      Left(SecretVerificationError.EmptyExpectedSecret)
+    )
+    assertEquals(
+      SecretVerifier.verify(Map.empty, validSecret),
+      Left(SecretVerificationError.MissingHeader)
+    )
+    assertEquals(
+      SecretVerifier.verify(Map("x-telegram-bot-api-secret-token" -> "short"), validSecret),
+      Left(SecretVerificationError.TokenMismatch(providedLength = 5, expectedLength = validSecret.length))
+    )
+    assertEquals(
+      SecretVerifier.verify(Map("X-Telegram-Bot-Api-Secret-Token" -> validSecret), validSecret),
+      Right(())
+    )
   }
 
   test("accepts mixed-case secret token header and publishes to SQS") {

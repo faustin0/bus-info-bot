@@ -46,6 +46,11 @@ final case class TelegramMeta(
   chatId: Option[String]
 )
 
+enum SecretVerificationError:
+  case EmptyExpectedSecret
+  case MissingHeader
+  case TokenMismatch(providedLength: Int, expectedLength: Int)
+
 enum ParseError:
   case InvalidJson(message: String)
   case MissingUpdateId

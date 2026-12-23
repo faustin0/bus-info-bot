@@ -96,7 +96,7 @@ resource "aws_lambda_function" "ingest" {
   runtime          = "nodejs24.x"
   architectures    = ["arm64"]
   handler          = "index.handler"
-  memory_size      = 128
+  memory_size      = 256
   timeout          = 10
   filename         = var.lambda_zip_path
   source_code_hash = filebase64sha256(var.lambda_zip_path)
