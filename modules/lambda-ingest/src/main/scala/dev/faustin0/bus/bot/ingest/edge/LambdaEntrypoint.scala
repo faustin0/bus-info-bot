@@ -32,7 +32,7 @@ object LambdaEntrypoint:
 
   private def requireEnv(name: String): IO[String] =
     Env[IO].get(name).flatMap {
-      case Some(value) if value.trim.nonEmpty => IO.pure(value)
+      case Some(value) if value.trim.nonEmpty => IO.pure(value.trim)
       case _                                  => IO.raiseError(new IllegalStateException(s"Missing required environment variable: $name"))
     }
 
