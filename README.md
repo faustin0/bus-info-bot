@@ -19,65 +19,41 @@ docker build .
 sbt ";lambda-ingest/scalafmtCheckAll; lambda-ingest/test; lambda-ingest/fullLinkJS"
 ```
 
-## Serverless Ingest Smoke Test (without touching production webhook)
+## Webhook CLI
 
-> **Important:** Do **not** run Telegram `setWebhook` on the production bot while ECS long polling is still active, otherwise ECS will receive `409 Conflict` errors from Telegram.
-
-After deploying `infra/`, retrieve the outputs (`lambda_function_url` and `sqs_main_queue_url`) and test ingestion directly with `curl`:
-
-### 1. Valid update → expects `200 OK` and message enqueued in SQS FIFO
+A functional Scala CLI app in `modules/lambda-ingest/scripts/webhook.scala` manages the Telegram webhook (`set`, `info`, `delete`, `generate-secret`). Secrets are prompted with hidden input via `System.console().readPassword` (never accepted as CLI arguments) or read from `TELEGRAM_BOT_TOKEN`, `WEBHOOK_URL`, and `TELEGRAM_WEBHOOK_SECRET_TOKEN`.
 
 ```bash
-FUNCTION_URL="<terraform output -raw lambda_function_url>"
-SECRET_TOKEN="<your TELEGRAM_WEBHOOK_SECRET_TOKEN>"
+# Interactive wizard (prompts for action and required inputs)
+scala-cli run modules/lambda-ingest/scripts/webhook.scala
 
-curl -i -X POST "$FUNCTION_URL" \
-  -H "Content-Type: application/json" \
-  -H "X-Telegram-Bot-Api-Secret-Token: $SECRET_TOKEN" \
-  -d '{
-    "update_id": 999000001,
-    "message": {
-      "message_id": 1,
-      "date": 1735689600,
-      "chat": { "id": 123456789, "type": "private" },
-      "from": { "id": 123456789, "is_bot": false, "first_name": "SmokeTest" },
-      "text": "303 28"
-    }
-  }'
+# Generate a 256-bit URL-safe secret token for GitHub Secrets & Telegram
+scala-cli run modules/lambda-ingest/scripts/webhook.scala -- generate-secret
+
+# Preview the redacted request offline without sending network traffic
+scala-cli run modules/lambda-ingest/scripts/webhook.scala -- set --url https://<id>.lambda-url.eu-central-1.on.aws/ --dry-run
+
+# Configure, inspect (pretty or pure JSON), or detach the webhook
+scala-cli run modules/lambda-ingest/scripts/webhook.scala -- set
+scala-cli run modules/lambda-ingest/scripts/webhook.scala -- info
+scala-cli run modules/lambda-ingest/scripts/webhook.scala -- info --json
+scala-cli run modules/lambda-ingest/scripts/webhook.scala -- delete
+scala-cli run modules/lambda-ingest/scripts/webhook.scala -- --help
 ```
 
-Verify the message landed in the SQS FIFO queue (with `MessageGroupId = 123456789` and `MessageDeduplicationId = 999000001`):
+## CI/CD Configuration
 
-```bash
-SQS_URL="<terraform output -raw sqs_main_queue_url>"
-
-aws sqs receive-message \
-  --queue-url "$SQS_URL" \
-  --attribute-names All \
-  --max-number-of-messages 1 \
-  --wait-time-seconds 5
-```
-
-### 2. Invalid secret token → expects `403 Forbidden`
-
-```bash
-curl -i -X POST "$FUNCTION_URL" \
-  -H "Content-Type: application/json" \
-  -H "X-Telegram-Bot-Api-Secret-Token: wrong-token" \
-  -d '{"update_id": 999000002, "message": {"chat": {"id": 123456789}, "text": "303"}}'
-```
-
-## CI/CD Configuration (`.github/workflows/serverless-ingest.yml`)
+Serverless workflows live in `.github/workflows/ci-serverless.yml` and `.github/workflows/deploy-serverless.yml`.
 
 Required GitHub Secrets:
-- `AWS_TERRAFORM_ROLE_ARN` — IAM Role ARN trusted by GitHub OIDC for Terraform.
+- `AWS_ROLE_ARN` — IAM Role ARN trusted by GitHub OIDC for Terraform.
 - `TF_STATE_BUCKET` — S3 bucket name for Terraform remote state (uses native S3 lockfile `use_lockfile = true`).
 - `TELEGRAM_WEBHOOK_SECRET_TOKEN` — Secret token configured on the ingest Lambda.
 
 Optional GitHub Repository Variables:
 - `AWS_REGION` (default: `eu-central-1`)
-- `TF_STATE_KEY` (default: `bus-info-bot/serverless-ingest/terraform.tfstate`)
 - `ALERT_EMAIL` (optional email for CloudWatch DLQ alarm via SNS)
 
-### GOTCHAS
-* chat.send fail on empty message String with an useless error (400 bad req)
+### Gotchas
+
+- `chat.send` fails on an empty message string with a generic `400 Bad Request`.

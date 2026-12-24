@@ -3,6 +3,7 @@
 
 **/.idea
 **/target
+**/.scala-build
 .bsp/
 
 infra/.terraform/
