@@ -65,3 +65,16 @@ sbt ";serverless/scalafmtCheckAll; serverless/test; lambda-ingest/fullLinkJS"
 # polling-bot (Scala 2.13 JVM)
 sbt ";polling-bot/scalafmtCheckAll; polling-bot/test"
 ```
+
+## Self-Review
+
+At the end of every development task (before delivering the final answer), run an independent self-review pass:
+
+- **Spawn a fresh, isolated reviewer subagent**: Delegate the review to a separate subagent with a clean context (passing only the diff/changed files and the task goal) to avoid confirmation bias from the implementation session.
+- **Prefer a higher-tier model**: When the runtime supports selecting a model for subagents, run the reviewer on a higher-tier model than the implementing agent (falling back to the strongest available model if already on the top tier).
+- **Use available MCP tools for verification**: Instruct the reviewer to leverage whatever MCP tools are available in the session to validate both code and documentation, including:
+  - **IDE / compiler diagnostics** (e.g., `jetbrains_air_ide` `get_file_problems`, Metals) on all modified files.
+  - **Static analysis & quality checks** (e.g., SonarQube tools via `docker-mcp-gateway` such as `analyze_code_snippet`, rules/hotspots) for bugs, smells, and security issues.
+  - **Documentation & registry verification** (e.g., `resolve-library-id` / `get-library-docs`, Terraform provider/module docs via `docker-mcp-gateway`) to confirm library APIs, idioms, and infrastructure definitions against up-to-date docs.
+- **Review scope**: Verify correctness, edge cases, compile-time safety, adherence to this `AGENTS.md` (FP idioms, domain boundaries, observability, refactoring-safe tests), and absence of regressions.
+- **Close the loop**: Address all valid findings raised by the reviewer and re-run the affected verification commands before finishing.
