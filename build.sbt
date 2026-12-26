@@ -43,9 +43,17 @@ lazy val scala3JsSettings = scala3CommonSettings ++ Seq(
 
 lazy val root = (project in file("."))
   .disablePlugins(TpolecatPlugin)
-  .aggregate(pollingBot, observability.js, observability.jvm, lambdaIngest)
+  .aggregate(pollingBot, serverless)
   .settings(
     name           := "bus-info-bot",
+    publish / skip := true
+  )
+
+lazy val serverless = (project in file("modules"))
+  .disablePlugins(TpolecatPlugin)
+  .aggregate(observability.js, observability.jvm, lambdaIngest)
+  .settings(
+    name           := "serverless",
     publish / skip := true
   )
 
