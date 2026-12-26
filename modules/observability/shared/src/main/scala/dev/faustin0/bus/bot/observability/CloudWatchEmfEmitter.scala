@@ -3,11 +3,19 @@ package dev.faustin0.bus.bot.observability
 import cats.Monad
 import cats.effect.Clock
 import cats.syntax.all.*
-import io.circe.Json
+import io.circe.{ Encoder, Json }
+import io.circe.syntax.*
 
 object CloudWatchEmfEmitter:
 
   private val ReservedKeys = Set("_aws", "level")
+
+  private given Encoder[MetricDatum] = Encoder.instance { datum =>
+    Json.obj(
+      "Name" -> datum.name.asJson,
+      "Unit" -> datum.unit.wireName.asJson
+    )
+  }
 
   def make[F[_]: Monad: Clock](sink: LogSink[F]): MetricsEmitter[F] =
     (metric: EmfMetric) =>
@@ -19,40 +27,32 @@ object CloudWatchEmfEmitter:
 
   private def encodeEmf(timestampMillis: Long, metric: EmfMetric): String =
     val awsBlock = Json.obj(
-      "Timestamp"         -> Json.fromLong(timestampMillis),
+      "Timestamp"         -> timestampMillis.asJson,
       "CloudWatchMetrics" -> Json.arr(
         Json.obj(
-          "Namespace"  -> Json.fromString(metric.namespace),
-          "Dimensions" -> Json.fromValues(
-            metric.dimensionSets.toList.map(set => Json.fromValues(set.map(Json.fromString)))
-          ),
-          "Metrics"    -> Json.fromValues(
-            metric.metrics.toList.map { datum =>
-              Json.obj(
-                "Name" -> Json.fromString(datum.name),
-                "Unit" -> Json.fromString(datum.unit.wireName)
-              )
-            }
-          )
+          "Namespace"  -> metric.namespace.asJson,
+          "Dimensions" -> metric.dimensionSets.asJson,
+          "Metrics"    -> metric.metrics.asJson
         )
       )
     )
 
-    val metricNames  = metric.metrics.toList.map(_.name).toSet
-    val protectedKey = ReservedKeys ++ metric.dimensions.keySet ++ metricNames
+    val protectedKeys = ReservedKeys ++ metric.dimensions.keySet ++ metric.metrics.toList.map(_.name)
 
-    val dimensionFields = metric.dimensions.toList.sortBy(_._1).map { case (k, v) => k -> Json.fromString(v) }
+    val dimensionFields = metric.dimensions.toList.sortBy(_._1).map((k, v) => k -> v.asJson)
     val metricFields    = metric.metrics.toList.map { datum =>
-      datum.name -> Json.fromDouble(datum.value).getOrElse(Json.fromInt(0))
+      datum.name -> Json.fromDouble(datum.value).getOrElse(0.asJson)
     }
-    val propertyFields  = metric.properties.filterNot { case (k, _) => protectedKey.contains(k) }.toList
+    val propertyFields  = metric.properties
+      .removedAll(protectedKeys)
+      .toList
       .sortBy(_._1)
-      .map { case (k, v) => k -> Json.fromString(v) }
+      .map((k, v) => k -> v.asJson)
 
     val fields: List[(String, Json)] =
-      List(
-        "_aws"  -> awsBlock,
-        "level" -> Json.fromString("INFO")
-      ) ++ dimensionFields ++ metricFields ++ propertyFields
+      List("_aws" -> awsBlock, "level" -> "INFO".asJson) ++
+        dimensionFields ++
+        metricFields ++
+        propertyFields
 
     Json.fromFields(fields).noSpaces

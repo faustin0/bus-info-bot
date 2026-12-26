@@ -1,5 +1,7 @@
 package dev.faustin0.bus.bot.observability
 
+import cats.Order
+
 enum LogLevel(val priority: Int, val wireName: String):
   case Trace extends LogLevel(0, "TRACE")
   case Debug extends LogLevel(1, "DEBUG")
@@ -9,6 +11,8 @@ enum LogLevel(val priority: Int, val wireName: String):
   case Off   extends LogLevel(5, "OFF")
 
 object LogLevel:
+
+  given Order[LogLevel] = Order.by(_.priority)
 
   def fromString(raw: String): Option[LogLevel] = raw.trim.toUpperCase match
     case "TRACE"            => Some(Trace)
