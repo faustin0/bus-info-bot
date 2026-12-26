@@ -1,60 +1,141 @@
 package dev.faustin0.bus.bot.ingest
 
-import cats.effect.{ IO, Ref }
+import java.util.UUID
+
+import scala.concurrent.duration.*
+
+import cats.Applicative
+import cats.effect.{ Clock, IO, Ref }
+import cats.effect.std.UUIDGen
+import dev.faustin0.bus.bot.observability.{
+  CloudWatchEmfEmitter,
+  CloudWatchLoggerFactory,
+  LogLevel,
+  LogSink,
+  ServiceInfo,
+  TraceContext
+}
+import io.circe.Json
+import io.circe.parser.parse
 import munit.CatsEffectSuite
+import org.typelevel.log4cats.LoggerFactory
 
 class WebhookHandlerSuite extends CatsEffectSuite:
 
-  private val validSecret = "super-secret-telegram-token-123"
+  private val validSecret      = "super-secret-telegram-token-123"
+  private val fixedEpochMillis = 1700000000456L
+  private val invocationId     = "aws-req-001"
 
-  final private case class RecordingLogger(
-    warns: Ref[IO, List[String]],
-    errors: Ref[IO, List[(String, Throwable)]]
-  ) extends IngestLogger[IO]:
+  private val uuid1 = UUID.fromString("11111111-2222-3333-4444-555555555555")
+  private val uuid2 = UUID.fromString("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+  private val uuid3 = UUID.fromString("abcdef01-2345-6789-abcd-ef0123456789")
 
-    override def warn(message: String): IO[Unit] =
-      warns.update(_ :+ message)
+  private val defaultTraceCtx =
+    TraceContext("4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7", "01")
 
-    override def error(message: String, cause: Throwable): IO[Unit] =
-      errors.update(_ :+ (message, cause))
+  private val defaultChildTraceparent =
+    "00-4bf92f3577b34da6a3ce929d0e0e4736-1111111122223333-01"
 
   final private case class Harness(
     handler: WebhookHandler[IO],
     queue: Ref[IO, List[SqsMessage]],
-    logger: RecordingLogger
-  )
+    logLines: Ref[IO, Vector[String]],
+    emfLines: Ref[IO, Vector[String]]
+  ):
+
+    def parsedLogs: IO[Vector[Json]] =
+      logLines.get.map(_.map(raw => parse(raw).fold(err => fail(s"Invalid log JSON: $err\n$raw"), identity)))
+
+    def parsedEmf: IO[Vector[Json]] =
+      emfLines.get.map(_.map(raw => parse(raw).fold(err => fail(s"Invalid EMF JSON: $err\n$raw"), identity)))
+
+  private def makeDeterministicUUIDGen(uuids: List[UUID]): IO[UUIDGen[IO]] =
+    Ref.of[IO, List[UUID]](uuids).map { ref =>
+      new UUIDGen[IO]:
+        override def randomUUID: IO[UUID] =
+          ref.modify {
+            case head :: tail => (tail, IO.pure(head))
+            case Nil          => (Nil, IO.raiseError(new NoSuchElementException("No more deterministic UUIDs")))
+          }.flatten
+    }
+
+  // Lightweight deterministic Clock[IO] avoids pulling in cats-effect-testkit just for fixed timestamps/latencies.
+  private def makeDeterministicClock(monotonicTicks: List[FiniteDuration]): IO[Clock[IO]] =
+    Ref.of[IO, List[FiniteDuration]](monotonicTicks).map { ref =>
+      new Clock[IO]:
+        override def applicative: Applicative[IO]  = Applicative[IO]
+        override def realTime: IO[FiniteDuration]  = IO.pure(fixedEpochMillis.millis)
+        override def monotonic: IO[FiniteDuration] =
+          ref.modify {
+            case head :: tail => (tail, head)
+            case Nil          => (Nil, Duration.Zero)
+          }
+    }
 
   private def makeHarness(
-    publishOverride: Option[SqsMessage => IO[Unit]] = None
+    publishOverride: Option[SqsMessage => IO[Unit]] = None,
+    traceCtx: TraceContext = defaultTraceCtx,
+    uuids: List[UUID] = List(uuid1, uuid2, uuid3),
+    monotonicTicks: List[FiniteDuration] = List(10.millis, 25500.micros)
   ): IO[Harness] =
     for
-      queue  <- Ref.of[IO, List[SqsMessage]](Nil)
-      warns  <- Ref.of[IO, List[String]](Nil)
-      errors <- Ref.of[IO, List[(String, Throwable)]](Nil)
-      logger  = RecordingLogger(warns, errors)
-      pub     = new SqsPublisher[IO]:
-                  override def publish(msg: SqsMessage): IO[Unit] =
-                    publishOverride match
-                      case Some(fn) => fn(msg)
-                      case None     => queue.update(_ :+ msg)
-      handler = new WebhookHandler[IO](validSecret, pub, logger)
-    yield Harness(handler, queue, logger)
+      queue                  <- Ref.of[IO, List[SqsMessage]](Nil)
+      logLines               <- Ref.of[IO, Vector[String]](Vector.empty)
+      emfLines               <- Ref.of[IO, Vector[String]](Vector.empty)
+      given UUIDGen[IO]      <- makeDeterministicUUIDGen(uuids)
+      given Clock[IO]        <- makeDeterministicClock(monotonicTicks)
+      logSink: LogSink[IO]    = line => logLines.update(_ :+ line)
+      emfSink: LogSink[IO]    = line => emfLines.update(_ :+ line)
+      given LoggerFactory[IO] = CloudWatchLoggerFactory.make[IO](
+                                  service = ServiceInfo("lambda-ingest", Some("v1.0.0")),
+                                  sink = logSink,
+                                  minLevel = LogLevel.Info,
+                                  baseCtx = Map(
+                                    "invocation_id" -> invocationId,
+                                    "trace_id"      -> traceCtx.traceId,
+                                    "span_id"       -> traceCtx.spanId
+                                  )
+                                )
+      emfEmitter              = CloudWatchEmfEmitter.make[IO](emfSink)
+      pub                     = new SqsPublisher[IO]:
+                                  override def publish(msg: SqsMessage): IO[Unit] =
+                                    publishOverride match
+                                      case Some(fn) => fn(msg)
+                                      case None     => queue.update(_ :+ msg)
+      handler                 = new WebhookHandler[IO](validSecret, pub, emfEmitter)
+    yield Harness(handler, queue, logLines, emfLines)
 
-  test("returns 403, logs warning without leaking secret, and does not publish when secret token header is missing") {
+  test(
+    "returns 403, emits WARN structured log and Unauthorized EMF metric without leaking secret when header missing"
+  ) {
     val body = """{"update_id":101,"message":{"chat":{"id":42},"text":"303"}}"""
     for
       h         <- makeHarness()
-      resp      <- h.handler.handle(WebhookRequest(headers = Map.empty, rawBody = body))
+      resp      <- h.handler.handle(WebhookRequest(headers = Map.empty, rawBody = body), defaultTraceCtx)
       published <- h.queue.get
-      warns     <- h.logger.warns.get
-      errors    <- h.logger.errors.get
+      rawLogs   <- h.logLines.get
+      logs      <- h.parsedLogs
+      emfs      <- h.parsedEmf
     yield
       assertEquals(resp, HttpResponse(403, "Forbidden"))
       assertEquals(published, Nil)
-      assertEquals(errors, Nil)
-      assertEquals(warns.size, 1)
-      assert(warns.head.contains("MissingHeader"))
-      assert(!warns.head.contains(validSecret))
+      assertEquals(logs.size, 1)
+      assert(!rawLogs.head.contains(validSecret))
+
+      val logCursor = logs.head.hcursor
+      assertEquals(logCursor.get[String]("level"), Right("WARN"))
+      assertEquals(logCursor.get[String]("message"), Right("Unauthorized webhook request"))
+      assertEquals(logCursor.get[String]("trace_id"), Right(defaultTraceCtx.traceId))
+      assertEquals(logCursor.get[String]("span_id"), Right(defaultTraceCtx.spanId))
+      assertEquals(logCursor.downField("faas").get[String]("invocation_id"), Right(invocationId))
+      assertEquals(logCursor.downField("attributes").get[String]("reason"), Right("missing_header"))
+
+      assertEquals(emfs.size, 1)
+      val emfCursor = emfs.head.hcursor
+      assertEquals(emfCursor.get[String]("Service"), Right("lambda-ingest"))
+      assertEquals(emfCursor.get[String]("Outcome"), Right("unauthorized"))
+      assertEquals(emfCursor.get[Double]("WebhookRequests"), Right(1.0))
+      assert(emfCursor.downField("SqsPublishLatencyMs").failed)
   }
 
   test("returns 403, logs warning without leaking tokens, and does not publish when secret token header is wrong") {
@@ -66,26 +147,29 @@ class WebhookHandlerSuite extends CatsEffectSuite:
                        WebhookRequest(
                          headers = Map("x-telegram-bot-api-secret-token" -> "wrong"),
                          rawBody = body
-                       )
+                       ),
+                       defaultTraceCtx
                      )
       respSameLen <- h.handler.handle(
                        WebhookRequest(
                          headers = Map("x-telegram-bot-api-secret-token" -> wrongSameLen),
                          rawBody = body
-                       )
+                       ),
+                       defaultTraceCtx
                      )
       published   <- h.queue.get
-      warns       <- h.logger.warns.get
-      errors      <- h.logger.errors.get
+      rawLogs     <- h.logLines.get
+      logs        <- h.parsedLogs
+      emfs        <- h.parsedEmf
     yield
       assertEquals(respShort, HttpResponse(403, "Forbidden"))
       assertEquals(respSameLen, HttpResponse(403, "Forbidden"))
       assertEquals(published, Nil)
-      assertEquals(errors, Nil)
-      assertEquals(warns.size, 2)
-      assert(warns(0).contains(s"TokenMismatch(5,${validSecret.length})"))
-      assert(warns(1).contains(s"TokenMismatch(${wrongSameLen.length},${validSecret.length})"))
-      assert(warns.forall(w => !w.contains(validSecret) && !w.contains(wrongSameLen) && !w.contains("wrong")))
+      assertEquals(logs.size, 2)
+      assertEquals(emfs.size, 2)
+      assert(logs.forall(_.hcursor.get[String]("level") == Right("WARN")))
+      assert(logs.forall(_.hcursor.downField("attributes").get[String]("reason") == Right("token_mismatch")))
+      assert(rawLogs.forall(w => !w.contains(validSecret) && !w.contains(wrongSameLen) && !w.contains("wrong")))
   }
 
   test("SecretVerifier returns typed failures for empty expected secret, missing header, and mismatch") {
@@ -107,20 +191,71 @@ class WebhookHandlerSuite extends CatsEffectSuite:
     )
   }
 
-  test("accepts mixed-case secret token header and publishes to SQS") {
-    val body = """{"update_id":103,"message":{"chat":{"id":42},"text":"303"}}"""
+  test("preserves incoming traceId, rotates spanId into SQS traceparent, logs INFO, and emits Accepted + latency EMF") {
+    val incomingHeader = "00-99887766554433221100ffeeddccbbaa-0011223344556677-01"
+    val body           = """{"update_id":103,"message":{"chat":{"id":42},"text":"303"}}"""
     for
-      h         <- makeHarness()
-      resp      <- h.handler.handle(
-                     WebhookRequest(
-                       headers = Map("X-Telegram-Bot-Api-Secret-Token" -> validSecret),
-                       rawBody = body
-                     )
-                   )
-      published <- h.queue.get
+      given UUIDGen[IO] <- makeDeterministicUUIDGen(List(uuid1))
+      incomingCtx       <- TraceContext.fromHeaderOrNew[IO](Some(incomingHeader))
+      h                 <- makeHarness(
+                             traceCtx = incomingCtx,
+                             uuids = List(uuid3),
+                             monotonicTicks = List(100.millis, 118500.micros)
+                           )
+      resp              <- h.handler.handle(
+                             WebhookRequest(
+                               headers = Map(
+                                 "X-Telegram-Bot-Api-Secret-Token" -> validSecret,
+                                 "traceparent"                     -> incomingHeader
+                               ),
+                               rawBody = body
+                             ),
+                             incomingCtx
+                           )
+      published         <- h.queue.get
+      logs              <- h.parsedLogs
+      emfs              <- h.parsedEmf
     yield
       assertEquals(resp, HttpResponse(200, "OK"))
-      assertEquals(published, List(SqsMessage(body = body, groupId = "42", deduplicationId = "103")))
+      assertEquals(incomingCtx.traceId, "99887766554433221100ffeeddccbbaa")
+      assertEquals(incomingCtx.spanId, "1111111122223333")
+
+      val expectedChildTraceparent = "00-99887766554433221100ffeeddccbbaa-abcdef0123456789-01"
+      assertEquals(
+        published,
+        List(
+          SqsMessage(
+            body = body,
+            groupId = "42",
+            deduplicationId = "103",
+            traceparent = expectedChildTraceparent
+          )
+        )
+      )
+
+      assertEquals(logs.size, 1)
+      val logCursor = logs.head.hcursor
+      assertEquals(logCursor.get[String]("level"), Right("INFO"))
+      assertEquals(logCursor.get[String]("message"), Right("Update forwarded to SQS"))
+      assertEquals(logCursor.get[String]("trace_id"), Right(incomingCtx.traceId))
+      assertEquals(logCursor.get[String]("span_id"), Right(incomingCtx.spanId))
+      assertEquals(logCursor.downField("attributes").get[String]("update_id"), Right("103"))
+      assertEquals(logCursor.downField("attributes").get[String]("chat_id"), Right("42"))
+
+      assertEquals(emfs.size, 1)
+      val emfCursor = emfs.head.hcursor
+      assertEquals(emfCursor.get[String]("Service"), Right("lambda-ingest"))
+      assertEquals(emfCursor.get[String]("Outcome"), Right("accepted"))
+      assertEquals(emfCursor.get[Double]("WebhookRequests"), Right(1.0))
+      assertEquals(emfCursor.get[Double]("SqsPublishLatencyMs"), Right(18.5))
+      assertEquals(emfCursor.get[String]("trace_id"), Right(incomingCtx.traceId))
+      assertEquals(emfCursor.get[String]("span_id"), Right(incomingCtx.spanId))
+      assertEquals(emfCursor.get[String]("update_id"), Right("103"))
+      assertEquals(emfCursor.get[String]("chat_id"), Right("42"))
+      assertEquals(
+        emfCursor.downField("_aws").downField("CloudWatchMetrics").downArray.get[List[List[String]]]("Dimensions"),
+        Right(List(List("Service", "Outcome"), List("Service")))
+      )
   }
 
   private val validUpdateCases: List[(String, String, String, String)] = List(
@@ -175,26 +310,34 @@ class WebhookHandlerSuite extends CatsEffectSuite:
   )
 
   validUpdateCases.foreach { case (label, rawPayload, expectedGroupId, expectedDedupId) =>
-    test(s"publishes valid $label payload with exact raw body, groupId, and deduplicationId") {
+    test(s"publishes valid $label payload with exact raw body, groupId, deduplicationId, and traceparent") {
       for
         h         <- makeHarness()
         resp      <- h.handler.handle(
                        WebhookRequest(
                          headers = Map("x-telegram-bot-api-secret-token" -> validSecret),
                          rawBody = rawPayload
-                       )
+                       ),
+                       defaultTraceCtx
                      )
         published <- h.queue.get
       yield
         assertEquals(resp, HttpResponse(200, "OK"))
         assertEquals(
           published,
-          List(SqsMessage(body = rawPayload, groupId = expectedGroupId, deduplicationId = expectedDedupId))
+          List(
+            SqsMessage(
+              body = rawPayload,
+              groupId = expectedGroupId,
+              deduplicationId = expectedDedupId,
+              traceparent = defaultChildTraceparent
+            )
+          )
         )
     }
   }
 
-  test("uses update-<update_id> as groupId for unknown update types without a chat id") {
+  test("uses update-<update_id> as groupId and omits chat_id attribute when update has no chat id") {
     val rawPayload = """{"update_id":777,"poll":{"id":"poll-1","question":"Which bus?"}}"""
     for
       h         <- makeHarness()
@@ -202,15 +345,26 @@ class WebhookHandlerSuite extends CatsEffectSuite:
                      WebhookRequest(
                        headers = Map("x-telegram-bot-api-secret-token" -> validSecret),
                        rawBody = rawPayload
-                     )
+                     ),
+                     defaultTraceCtx
                    )
       published <- h.queue.get
+      logs      <- h.parsedLogs
     yield
       assertEquals(resp, HttpResponse(200, "OK"))
       assertEquals(
         published,
-        List(SqsMessage(body = rawPayload, groupId = "update-777", deduplicationId = "777"))
+        List(
+          SqsMessage(
+            body = rawPayload,
+            groupId = "update-777",
+            deduplicationId = "777",
+            traceparent = defaultChildTraceparent
+          )
+        )
       )
+      assertEquals(logs.head.hcursor.downField("attributes").get[String]("update_id"), Right("777"))
+      assert(logs.head.hcursor.downField("attributes").downField("chat_id").failed)
   }
 
   test("returns None chatId when nested chat id fields have unexpected shapes") {
@@ -232,54 +386,89 @@ class WebhookHandlerSuite extends CatsEffectSuite:
     )
   }
 
-  test("returns 200 Ignored and does not publish on malformed JSON") {
+  test("returns 200 Ignored, logs WARN with reason, and emits Ignored EMF metric on malformed JSON") {
     for
       h         <- makeHarness()
       resp      <- h.handler.handle(
                      WebhookRequest(
                        headers = Map("x-telegram-bot-api-secret-token" -> validSecret),
                        rawBody = "{not-valid-json"
-                     )
+                     ),
+                     defaultTraceCtx
                    )
       published <- h.queue.get
-      warns     <- h.logger.warns.get
+      logs      <- h.parsedLogs
+      emfs      <- h.parsedEmf
     yield
       assertEquals(resp, HttpResponse(200, "Ignored"))
       assertEquals(published, Nil)
-      assert(warns.nonEmpty)
+      assertEquals(logs.size, 1)
+      val logCursor = logs.head.hcursor
+      assertEquals(logCursor.get[String]("level"), Right("WARN"))
+      assertEquals(logCursor.get[String]("message"), Right("Malformed or non-update Telegram payload ignored"))
+      assert(logCursor.downField("attributes").get[String]("reason").exists(_.startsWith("invalid_json:")))
+
+      assertEquals(emfs.size, 1)
+      assertEquals(emfs.head.hcursor.get[String]("Outcome"), Right("ignored"))
+      assertEquals(emfs.head.hcursor.get[Double]("WebhookRequests"), Right(1.0))
+      assert(emfs.head.hcursor.downField("SqsPublishLatencyMs").failed)
   }
 
-  test("returns 200 Ignored and does not publish when update_id is missing") {
+  test("returns 200 Ignored, logs WARN with missing_update_id, and emits Ignored EMF metric when update_id missing") {
     for
       h         <- makeHarness()
       resp      <- h.handler.handle(
                      WebhookRequest(
                        headers = Map("x-telegram-bot-api-secret-token" -> validSecret),
                        rawBody = """{"message":{"chat":{"id":42},"text":"hello"}}"""
-                     )
+                     ),
+                     defaultTraceCtx
                    )
       published <- h.queue.get
-      warns     <- h.logger.warns.get
+      logs      <- h.parsedLogs
+      emfs      <- h.parsedEmf
     yield
       assertEquals(resp, HttpResponse(200, "Ignored"))
       assertEquals(published, Nil)
-      assert(warns.nonEmpty)
+      assertEquals(logs.size, 1)
+      assertEquals(logs.head.hcursor.get[String]("level"), Right("WARN"))
+      assertEquals(logs.head.hcursor.downField("attributes").get[String]("reason"), Right("missing_update_id"))
+      assertEquals(emfs.size, 1)
+      assertEquals(emfs.head.hcursor.get[String]("Outcome"), Right("ignored"))
   }
 
-  test("returns 500 Internal Error and logs error when SQS publish fails") {
+  test("returns 500 Internal Error, logs ERROR with throwable, and emits Error + latency EMF when SQS publish fails") {
     val rawPayload = """{"update_id":500,"message":{"chat":{"id":42},"text":"303"}}"""
     val boom       = new RuntimeException("SQS throttled")
     for
-      h      <- makeHarness(publishOverride = Some(_ => IO.raiseError(boom)))
-      resp   <- h.handler.handle(
-                  WebhookRequest(
-                    headers = Map("x-telegram-bot-api-secret-token" -> validSecret),
-                    rawBody = rawPayload
-                  )
-                )
-      errors <- h.logger.errors.get
+      h    <- makeHarness(
+                publishOverride = Some(_ => IO.raiseError(boom)),
+                monotonicTicks = List(5.millis, 47.millis)
+              )
+      resp <- h.handler.handle(
+                WebhookRequest(
+                  headers = Map("x-telegram-bot-api-secret-token" -> validSecret),
+                  rawBody = rawPayload
+                ),
+                defaultTraceCtx
+              )
+      logs <- h.parsedLogs
+      emfs <- h.parsedEmf
     yield
       assertEquals(resp, HttpResponse(500, "Internal Error"))
-      assertEquals(errors.size, 1)
-      assertEquals(errors.head._2, boom)
+      assertEquals(logs.size, 1)
+      val logCursor = logs.head.hcursor
+      assertEquals(logCursor.get[String]("level"), Right("ERROR"))
+      assertEquals(logCursor.get[String]("message"), Right("Failed to publish update to SQS"))
+      assertEquals(logCursor.downField("attributes").get[String]("update_id"), Right("500"))
+      assertEquals(logCursor.downField("attributes").get[String]("chat_id"), Right("42"))
+      assertEquals(logCursor.downField("error").get[String]("type"), Right(boom.getClass.getName))
+      assertEquals(logCursor.downField("error").get[String]("message"), Right("SQS throttled"))
+
+      assertEquals(emfs.size, 1)
+      val emfCursor = emfs.head.hcursor
+      assertEquals(emfCursor.get[String]("Service"), Right("lambda-ingest"))
+      assertEquals(emfCursor.get[String]("Outcome"), Right("error"))
+      assertEquals(emfCursor.get[Double]("WebhookRequests"), Right(1.0))
+      assertEquals(emfCursor.get[Double]("SqsPublishLatencyMs"), Right(42.0))
   }
