@@ -87,7 +87,7 @@ class WebhookHandlerSuite extends CatsEffectSuite:
   ) {
     val body = """{"update_id":101,"message":{"chat":{"id":42},"text":"303"}}"""
     for
-      h         <- makeHarness()
+      h         <- makeHarness(monotonicTicks = List(1.millis, 2500.micros))
       resp      <- h.handler.handle(WebhookRequest(headers = Map.empty, rawBody = body), defaultTraceCtx)
       published <- h.queue.get
       rawLogs   <- h.logLines.get
@@ -125,7 +125,10 @@ class WebhookHandlerSuite extends CatsEffectSuite:
                 {
                   "Namespace": "BusInfoBot",
                   "Dimensions": [["Service", "Outcome"], ["Service"]],
-                  "Metrics": [{ "Name": "WebhookRequests", "Unit": "Count" }]
+                  "Metrics": [
+                    { "Name": "WebhookRequests", "Unit": "Count" },
+                    { "Name": "WebhookLatencyMs", "Unit": "Milliseconds" }
+                  ]
                 }
               ]
             },
@@ -133,6 +136,7 @@ class WebhookHandlerSuite extends CatsEffectSuite:
             "Outcome": "unauthorized",
             "Service": "lambda-ingest",
             "WebhookRequests": 1.0,
+            "WebhookLatencyMs": 1.5,
             "span_id": ${defaultTraceCtx.spanId},
             "trace_id": ${defaultTraceCtx.traceId}
           }"""
@@ -144,7 +148,7 @@ class WebhookHandlerSuite extends CatsEffectSuite:
     val body         = """{"update_id":102,"message":{"chat":{"id":42},"text":"303"}}"""
     val wrongSameLen = "super-secret-telegram-token-999"
     for
-      h           <- makeHarness()
+      h           <- makeHarness(monotonicTicks = List(1.millis, 2.millis, 3.millis, 4.millis))
       respShort   <- h.handler.handle(
                        WebhookRequest(
                          headers = Map("x-telegram-bot-api-secret-token" -> "wrong"),
@@ -274,7 +278,7 @@ class WebhookHandlerSuite extends CatsEffectSuite:
                   "Dimensions": [["Service", "Outcome"], ["Service"]],
                   "Metrics": [
                     { "Name": "WebhookRequests", "Unit": "Count" },
-                    { "Name": "SqsPublishLatencyMs", "Unit": "Milliseconds" }
+                    { "Name": "WebhookLatencyMs", "Unit": "Milliseconds" }
                   ]
                 }
               ]
@@ -283,7 +287,7 @@ class WebhookHandlerSuite extends CatsEffectSuite:
             "Outcome": "accepted",
             "Service": "lambda-ingest",
             "WebhookRequests": 1.0,
-            "SqsPublishLatencyMs": 18.5,
+            "WebhookLatencyMs": 18.5,
             "chat_id": "42",
             "span_id": ${incomingCtx.spanId},
             "trace_id": ${incomingCtx.traceId},
@@ -437,7 +441,7 @@ class WebhookHandlerSuite extends CatsEffectSuite:
 
   test("returns 200 Ignored, logs WARN with reason, and emits Ignored EMF metric on malformed JSON") {
     for
-      h         <- makeHarness()
+      h         <- makeHarness(monotonicTicks = List(10.millis, 13250.micros))
       resp      <- h.handler.handle(
                      WebhookRequest(
                        headers = Map("x-telegram-bot-api-secret-token" -> validSecret),
@@ -467,7 +471,10 @@ class WebhookHandlerSuite extends CatsEffectSuite:
                 {
                   "Namespace": "BusInfoBot",
                   "Dimensions": [["Service", "Outcome"], ["Service"]],
-                  "Metrics": [{ "Name": "WebhookRequests", "Unit": "Count" }]
+                  "Metrics": [
+                    { "Name": "WebhookRequests", "Unit": "Count" },
+                    { "Name": "WebhookLatencyMs", "Unit": "Milliseconds" }
+                  ]
                 }
               ]
             },
@@ -475,6 +482,7 @@ class WebhookHandlerSuite extends CatsEffectSuite:
             "Outcome": "ignored",
             "Service": "lambda-ingest",
             "WebhookRequests": 1.0,
+            "WebhookLatencyMs": 3.25,
             "span_id": ${defaultTraceCtx.spanId},
             "trace_id": ${defaultTraceCtx.traceId}
           }"""
@@ -484,7 +492,7 @@ class WebhookHandlerSuite extends CatsEffectSuite:
 
   test("returns 200 Ignored, logs WARN with missing_update_id, and emits Ignored EMF metric when update_id missing") {
     for
-      h         <- makeHarness()
+      h         <- makeHarness(monotonicTicks = List(2.millis, 4500.micros))
       resp      <- h.handler.handle(
                      WebhookRequest(
                        headers = Map("x-telegram-bot-api-secret-token" -> validSecret),
@@ -524,7 +532,10 @@ class WebhookHandlerSuite extends CatsEffectSuite:
                 {
                   "Namespace": "BusInfoBot",
                   "Dimensions": [["Service", "Outcome"], ["Service"]],
-                  "Metrics": [{ "Name": "WebhookRequests", "Unit": "Count" }]
+                  "Metrics": [
+                    { "Name": "WebhookRequests", "Unit": "Count" },
+                    { "Name": "WebhookLatencyMs", "Unit": "Milliseconds" }
+                  ]
                 }
               ]
             },
@@ -532,6 +543,7 @@ class WebhookHandlerSuite extends CatsEffectSuite:
             "Outcome": "ignored",
             "Service": "lambda-ingest",
             "WebhookRequests": 1.0,
+            "WebhookLatencyMs": 2.5,
             "span_id": ${defaultTraceCtx.spanId},
             "trace_id": ${defaultTraceCtx.traceId}
           }"""
@@ -587,7 +599,7 @@ class WebhookHandlerSuite extends CatsEffectSuite:
                   "Dimensions": [["Service", "Outcome"], ["Service"]],
                   "Metrics": [
                     { "Name": "WebhookRequests", "Unit": "Count" },
-                    { "Name": "SqsPublishLatencyMs", "Unit": "Milliseconds" }
+                    { "Name": "WebhookLatencyMs", "Unit": "Milliseconds" }
                   ]
                 }
               ]
@@ -596,7 +608,7 @@ class WebhookHandlerSuite extends CatsEffectSuite:
             "Outcome": "error",
             "Service": "lambda-ingest",
             "WebhookRequests": 1.0,
-            "SqsPublishLatencyMs": 42.0,
+            "WebhookLatencyMs": 42.0,
             "chat_id": "42",
             "span_id": ${defaultTraceCtx.spanId},
             "trace_id": ${defaultTraceCtx.traceId},
