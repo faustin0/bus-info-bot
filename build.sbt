@@ -81,7 +81,7 @@ lazy val pollingBot = Project("polling-bot", file("modules/polling-bot"))
 
 lazy val lambdaIngest = Project("lambda-ingest", file("modules/lambda-ingest"))
   .enablePlugins(ScalaJSPlugin, TpolecatPlugin)
-  .dependsOn(observability.js)
+  .dependsOn(observability.js % "compile->compile;test->test")
   .settings(
     scala3JsSettings,
     name         := "lambda-ingest",
