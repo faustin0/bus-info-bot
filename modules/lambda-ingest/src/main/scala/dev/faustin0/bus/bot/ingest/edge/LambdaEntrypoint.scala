@@ -6,6 +6,7 @@ import scala.scalajs.js.annotation.JSExportTopLevel
 import cats.effect.{ IO, Ref }
 import cats.effect.std.Env
 import cats.effect.unsafe.implicits.global
+import cats.syntax.all.*
 import dev.faustin0.bus.bot.ingest.{ LambdaEventCodec, SqsPublisher, WebhookHandler }
 import dev.faustin0.bus.bot.observability.{
   CloudWatchEmfEmitter,
@@ -37,32 +38,34 @@ object LambdaEntrypoint:
     configCache.get.flatMap {
       case Some(existing) => IO.pure(existing)
       case None           =>
-        for
-          queueUrl    <- requireEnv("SQS_QUEUE_URL")
-          secretToken <- requireEnv("TELEGRAM_WEBHOOK_SECRET_TOKEN")
-          rawLogLevel <- Env[IO].get("AWS_LAMBDA_LOG_LEVEL")
-          rawVersion  <- Env[IO].get("APP_VERSION")
-          minLevel     = LogLevel.fromEnv(rawLogLevel, default = LogLevel.Info)
-          version      = rawVersion.map(_.trim).filter(_.nonEmpty)
-          serviceInfo  = ServiceInfo(WebhookHandler.ServiceName, version)
-          publisher    = SqsPublisherLive.live(sqsClient, queueUrl)
-          cfg          = RuntimeConfig(secretToken, publisher, serviceInfo, minLevel)
-          _           <- configCache.set(Some(cfg))
-        yield cfg
+        (
+          requireEnv("SQS_QUEUE_URL"),
+          requireEnv("TELEGRAM_WEBHOOK_SECRET_TOKEN"),
+          Env[IO].get("AWS_LAMBDA_LOG_LEVEL"),
+          Env[IO].get("APP_VERSION")
+        ).mapN { (queueUrl, secretToken, rawLogLevel, rawVersion) =>
+          RuntimeConfig(
+            secretToken = secretToken,
+            publisher = SqsPublisherLive.live(sqsClient, queueUrl),
+            serviceInfo = ServiceInfo(WebhookHandler.ServiceName, rawVersion.map(_.trim).filter(_.nonEmpty)),
+            minLevel = LogLevel.fromEnv(rawLogLevel, default = LogLevel.Info)
+          )
+        }.flatTap(cfg => configCache.set(Some(cfg)))
     }
 
   private def requireEnv(name: String): IO[String] =
-    Env[IO].get(name).flatMap {
-      case Some(value) if value.trim.nonEmpty => IO.pure(value.trim)
-      case _                                  => IO.raiseError(new IllegalStateException(s"Missing required environment variable: $name"))
-    }
+    Env[IO]
+      .get(name)
+      .map(_.map(_.trim).filter(_.nonEmpty))
+      .flatMap(IO.fromOption(_)(new IllegalStateException(s"Missing required environment variable: $name")))
 
   private def extractRequestId(context: js.Dynamic): Option[String] =
-    if context == null || js.isUndefined(context) then None
-    else
-      val raw = context.awsRequestId
-      if raw == null || js.isUndefined(raw) then None
-      else Option(raw.asInstanceOf[Any]).collect { case s: String if s.trim.nonEmpty => s.trim }
+    Option(context)
+      .filterNot(js.isUndefined)
+      .flatMap(c => Option(c.awsRequestId))
+      .filterNot(js.isUndefined)
+      .map(_.asInstanceOf[Any])
+      .collect { case s: String if s.trim.nonEmpty => s.trim }
 
   private def extractTraceparent(headers: Map[String, String]): Option[String] =
     headers.collectFirst { case (k, v) if k.equalsIgnoreCase("traceparent") => v }
@@ -73,14 +76,12 @@ object LambdaEntrypoint:
       eventJson <- IO(js.JSON.stringify(event))
       request   <- IO.fromEither(LambdaEventCodec.decodeRequest(eventJson, Base64Decoder.decodeUtf8))
       traceCtx  <- TraceContext.fromHeaderOrNew[IO](extractTraceparent(request.headers))
-      requestId  = extractRequestId(context)
       baseCtx    = Map("trace_id" -> traceCtx.traceId, "span_id" -> traceCtx.spanId) ++
-                     requestId.map("invocation_id" -> _)
+                     extractRequestId(context).map("invocation_id" -> _)
       response  <- {
         given LoggerFactory[IO] =
           CloudWatchLoggerFactory.make[IO](cfg.serviceInfo, logSink, cfg.minLevel, baseCtx)
-        val handler             = new WebhookHandler[IO](cfg.secretToken, cfg.publisher, metricsEmitter)
-        handler.handle(request, traceCtx)
+        new WebhookHandler[IO](cfg.secretToken, cfg.publisher, metricsEmitter).handle(request, traceCtx)
       }
     yield js.JSON.parse(LambdaEventCodec.encodeResponse(response)).asInstanceOf[js.Object]
 
