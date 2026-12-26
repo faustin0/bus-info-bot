@@ -18,6 +18,7 @@ trait SendMessageCommandInput extends js.Object:
   val MessageBody: String
   val MessageGroupId: String
   val MessageDeduplicationId: String
+  val MessageAttributes: js.Dictionary[js.Dictionary[String]]
 
 @js.native
 @JSGlobal("Buffer")

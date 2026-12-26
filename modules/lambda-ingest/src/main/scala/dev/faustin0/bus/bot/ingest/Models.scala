@@ -6,8 +6,15 @@ import io.circe.derivation.{ Configuration, ConfiguredDecoder }
 final case class SqsMessage(
   body: String,
   groupId: String,
-  deduplicationId: String
+  deduplicationId: String,
+  traceparent: String
 )
+
+enum WebhookOutcome(val value: String):
+  case Accepted     extends WebhookOutcome("accepted")
+  case Ignored      extends WebhookOutcome("ignored")
+  case Unauthorized extends WebhookOutcome("unauthorized")
+  case Error        extends WebhookOutcome("error")
 
 final case class WebhookRequest(
   headers: Map[String, String],
