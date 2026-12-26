@@ -59,7 +59,7 @@ jobs:
           node-version: '24'
 
       - name: Format check, test, and fullLinkJS
-        run: sbt ";scalafmtCheckAll; observabilityJS/test; observabilityJVM/test; lambda-ingest/test; lambda-ingest/fullLinkJS"
+        run: sbt ";serverless/scalafmtCheckAll; serverless/test; lambda-ingest/fullLinkJS"
 
       - name: Package dist/lambda-ingest.zip
         run: |
