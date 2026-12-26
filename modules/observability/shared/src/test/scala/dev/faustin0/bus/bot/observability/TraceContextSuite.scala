@@ -2,25 +2,16 @@ package dev.faustin0.bus.bot.observability
 
 import java.util.UUID
 
-import cats.effect.{ IO, Ref }
+import cats.effect.IO
 import cats.effect.std.UUIDGen
 import munit.CatsEffectSuite
 
 class TraceContextSuite extends CatsEffectSuite:
+  import ObservabilityTestFixtures.deterministicUUIDGen
 
   private val uuid1 = UUID.fromString("11111111-2222-3333-4444-555555555555")
   private val uuid2 = UUID.fromString("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
   private val uuid3 = UUID.fromString("abcdef01-2345-6789-abcd-ef0123456789")
-
-  private def deterministicUUIDGen(uuids: List[UUID]): IO[UUIDGen[IO]] =
-    Ref.of[IO, List[UUID]](uuids).map { ref =>
-      new UUIDGen[IO]:
-        override def randomUUID: IO[UUID] =
-          ref.modify {
-            case head :: tail => (tail, IO.pure(head))
-            case Nil          => (Nil, IO.raiseError(new NoSuchElementException("No more deterministic UUIDs")))
-          }.flatten
-    }
 
   test("fromHeaderOrNew preserves traceId and flags while rotating spanId for a valid traceparent") {
     val incoming = "  00-4BF92F3577B34DA6A3CE929D0E0E4736-00F067AA0BA902B7-00  "

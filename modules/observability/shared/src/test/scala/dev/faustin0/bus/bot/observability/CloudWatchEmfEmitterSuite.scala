@@ -2,7 +2,6 @@ package dev.faustin0.bus.bot.observability
 
 import scala.concurrent.duration.*
 
-import cats.Applicative
 import cats.data.NonEmptyList
 import cats.effect.{ Clock, IO, Ref }
 import io.circe.literal.*
@@ -10,14 +9,10 @@ import io.circe.parser.parse
 import munit.CatsEffectSuite
 
 class CloudWatchEmfEmitterSuite extends CatsEffectSuite:
+  import ObservabilityTestFixtures.*
 
   private val fixedEpochMillis = 1700000000123L
-
-  // Lightweight deterministic Clock[IO] avoids pulling in cats-effect-testkit just for fixed timestamps.
-  private given Clock[IO] = new Clock[IO]:
-    override def applicative: Applicative[IO]  = Applicative[IO]
-    override def monotonic: IO[FiniteDuration] = IO.pure(Duration.Zero)
-    override def realTime: IO[FiniteDuration]  = IO.pure(fixedEpochMillis.millis)
+  private given Clock[IO]      = fixedClock(fixedEpochMillis.millis)
 
   test("emits valid CloudWatch EMF JSON with timestamp, dimensions, metrics, and high-cardinality properties") {
     val metric = EmfMetric(
@@ -38,7 +33,7 @@ class CloudWatchEmfEmitterSuite extends CatsEffectSuite:
 
     for
       lines  <- Ref.of[IO, Vector[String]](Vector.empty)
-      emitter = CloudWatchEmfEmitter.make[IO](line => lines.update(_ :+ line))
+      emitter = CloudWatchEmfEmitter.make[IO](recordingSink(lines))
       _      <- emitter.emit(metric)
       out    <- lines.get
     yield
@@ -111,7 +106,7 @@ class CloudWatchEmfEmitterSuite extends CatsEffectSuite:
 
     for
       lines  <- Ref.of[IO, Vector[String]](Vector.empty)
-      emitter = CloudWatchEmfEmitter.make[IO](line => lines.update(_ :+ line))
+      emitter = CloudWatchEmfEmitter.make[IO](recordingSink(lines))
       _      <- emitter.emit(metric)
       out    <- lines.get
     yield

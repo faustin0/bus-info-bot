@@ -10,18 +10,12 @@ import munit.CatsEffectSuite
 import org.typelevel.log4cats.LoggerFactory
 
 class CloudWatchJsonLoggerSuite extends CatsEffectSuite:
+  import ObservabilityTestFixtures.*
 
   private val fixedRealTime     = 1.hour + 2.minutes + 3.seconds + 456.millis
   private val expectedTimestamp = "1970-01-01T01:02:03.456Z"
 
-  // Lightweight deterministic Clock[IO] avoids pulling in cats-effect-testkit just for fixed timestamps.
-  private given fixedClock: Clock[IO] = new Clock[IO]:
-    override def applicative: Applicative[IO]  = Applicative[IO]
-    override def monotonic: IO[FiniteDuration] = IO.pure(Duration.Zero)
-    override def realTime: IO[FiniteDuration]  = IO.pure(fixedRealTime)
-
-  private def recordingSink(ref: Ref[IO, Vector[String]]): LogSink[IO] =
-    line => ref.update(_ :+ line)
+  private given Clock[IO] = fixedClock(fixedRealTime)
 
   test("LogLevel.fromString parses standard names and aliases case-insensitively") {
     assertEquals(LogLevel.fromString("trace"), Some(LogLevel.Trace))

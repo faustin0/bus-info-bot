@@ -4,7 +4,6 @@ import java.util.UUID
 
 import scala.concurrent.duration.*
 
-import cats.Applicative
 import cats.effect.{ Clock, IO, Ref }
 import cats.effect.std.UUIDGen
 import dev.faustin0.bus.bot.ingest.edge.{ Base64Decoder, NodeBuffer }
@@ -13,6 +12,7 @@ import dev.faustin0.bus.bot.observability.{
   LogLevel,
   LogSink,
   MetricsEmitter,
+  ObservabilityTestFixtures,
   ServiceInfo,
   TraceContext
 }
@@ -22,17 +22,12 @@ import munit.CatsEffectSuite
 import org.typelevel.log4cats.LoggerFactory
 
 class LambdaEventCodecSuite extends CatsEffectSuite:
+  import ObservabilityTestFixtures.*
 
   private val validSecret = "secret-token-edge"
   private val childUuid   = UUID.fromString("abcdef01-2345-6789-abcd-ef0123456789")
 
-  private given Clock[IO] = new Clock[IO]:
-    override def applicative: Applicative[IO]  = Applicative[IO]
-    override def monotonic: IO[FiniteDuration] = IO.pure(Duration.Zero)
-    override def realTime: IO[FiniteDuration]  = IO.pure(1000.millis)
-
-  private given UUIDGen[IO] = new UUIDGen[IO]:
-    override def randomUUID: IO[UUID] = IO.pure(childUuid)
+  private given Clock[IO] = fixedClock(1000.millis)
 
   test("decodes Lambda URL event with Circe and base64-encoded UTF-8 body when isBase64Encoded is true") {
     val originalJson = """{"update_id":901,"message":{"chat":{"id":555},"text":"Stazione Centrale 🚌 città"}}"""
@@ -49,6 +44,7 @@ class LambdaEventCodecSuite extends CatsEffectSuite:
     for
       request                <- IO.fromEither(LambdaEventCodec.decodeRequest(eventJson, Base64Decoder.decodeUtf8))
       queue                  <- Ref.of[IO, List[SqsMessage]](Nil)
+      given UUIDGen[IO]      <- deterministicUUIDGen(List(childUuid))
       pub                     = new SqsPublisher[IO]:
                                   override def publish(msg: SqsMessage): IO[Unit] = queue.update(_ :+ msg)
       given LoggerFactory[IO] = CloudWatchLoggerFactory.make[IO](
