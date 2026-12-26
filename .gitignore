@@ -15,3 +15,7 @@ infra/tfplan
 dist/
 infra/dist/
 lambda-ingest.zip
+**/.bloop/
+**/.metals/
+.vscode/
+**/metals.sbt
