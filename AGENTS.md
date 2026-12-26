@@ -43,11 +43,12 @@ Always prefer high-level, idiomatic functional programming and built-in library 
 - **Push fallback and adaptation policies to the boundary that needs them**: When a downstream integration requires a non-empty key, default value, or specific formatting, perform that adaptation at the orchestration or edge layer that talks to that integration.
 - **Do not use booleans to validate** if that make use lose context.
 
-## Verification
+## Tooling & Verification
 
-This repo uses **sbt 2.x**, which runs the native thin client (`sbtn`) by default against a persistent background sbt server. Prefer plain `sbt ...` invocations so repeated compile/format/test cycles reuse the warm server for faster feedback (run `sbt shutdown` if you need to stop the background server, or fall back to `sbt --server ...` to run in the foreground if an environment blocks local IPC sockets). When chaining multiple tasks with `sbtn`, quote them as a single `;`-prefixed command string (`sbt ";cmd1; cmd2"`), since space-separated arguments are parsed as a single command line.
+- **Metals MCP server (when available)**: Prefer Metals MCP tools during development for fast inner-loop feedback.
+- **sbt 2.x**: Use `sbt` for full module verification, Scala.js linking (`fullLinkJS`), and format checks (or when Metals MCP is not available). sbt 2.x runs the native thin client (`sbtn`) by default against a persistent background server, so prefer plain `sbt ...` invocations (run `sbt shutdown` to stop the server, or fall back to `sbt --server ...` if an environment blocks local IPC sockets). When chaining multiple tasks with `sbtn`, quote them as a single `;`-prefixed command string (`sbt ";cmd1; cmd2"`), since space-separated arguments are parsed as a single command line.
 
-Always format and test the affected module(s) after changes:
+Before finishing, verify formatting, tests, and linking for the affected module(s):
 
 ```bash
 # serverless modules (observabilityJS, observabilityJVM, lambda-ingest)
