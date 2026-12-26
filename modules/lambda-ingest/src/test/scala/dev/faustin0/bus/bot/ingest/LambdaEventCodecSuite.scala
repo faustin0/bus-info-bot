@@ -16,9 +16,8 @@ import dev.faustin0.bus.bot.observability.{
   ServiceInfo,
   TraceContext
 }
-import io.circe.Json
+import io.circe.literal.*
 import io.circe.parser.parse
-import io.circe.syntax.*
 import munit.CatsEffectSuite
 import org.typelevel.log4cats.LoggerFactory
 
@@ -40,13 +39,12 @@ class LambdaEventCodecSuite extends CatsEffectSuite:
     val encodedBody  = NodeBuffer.from(originalJson, "utf8").toString("base64")
     val traceCtx     = TraceContext("4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7", "01")
 
-    val eventJson = Json
-      .obj(
-        "headers"         -> Json.obj("X-Telegram-Bot-Api-Secret-Token" -> validSecret.asJson),
-        "body"            -> encodedBody.asJson,
-        "isBase64Encoded" -> true.asJson
-      )
-      .noSpaces
+    val eventJson =
+      json"""{
+        "headers": { "X-Telegram-Bot-Api-Secret-Token": $validSecret },
+        "body": $encodedBody,
+        "isBase64Encoded": true
+      }""".noSpaces
 
     for
       request                <- IO.fromEither(LambdaEventCodec.decodeRequest(eventJson, Base64Decoder.decodeUtf8))
@@ -79,13 +77,12 @@ class LambdaEventCodecSuite extends CatsEffectSuite:
 
   test("preserves raw body when isBase64Encoded is false") {
     val rawJson   = """{"update_id":902,"message":{"chat":{"id":12},"text":"303"}}"""
-    val eventJson = Json
-      .obj(
-        "headers"         -> Json.obj("x-telegram-bot-api-secret-token" -> validSecret.asJson),
-        "body"            -> rawJson.asJson,
-        "isBase64Encoded" -> false.asJson
-      )
-      .noSpaces
+    val eventJson =
+      json"""{
+        "headers": { "x-telegram-bot-api-secret-token": $validSecret },
+        "body": $rawJson,
+        "isBase64Encoded": false
+      }""".noSpaces
 
     val result = LambdaEventCodec.decodeRequest(eventJson, Base64Decoder.decodeUtf8)
     assertEquals(
@@ -110,10 +107,11 @@ class LambdaEventCodecSuite extends CatsEffectSuite:
   test("encodes HttpResponse as Lambda Function URL JSON response via Circe") {
     val encoded  = LambdaEventCodec.encodeResponse(HttpResponse(200, "OK"))
     val parsed   = parse(encoded)
-    val expected = Json.obj(
-      "statusCode" -> 200.asJson,
-      "headers"    -> Json.obj("content-type" -> "text/plain; charset=utf-8".asJson),
-      "body"       -> "OK".asJson
-    )
+    val expected =
+      json"""{
+        "statusCode": 200,
+        "headers": { "content-type": "text/plain; charset=utf-8" },
+        "body": "OK"
+      }"""
     assertEquals(parsed, Right(expected))
   }

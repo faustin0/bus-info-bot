@@ -4,7 +4,7 @@ import scala.concurrent.duration.*
 
 import cats.Applicative
 import cats.effect.{ Clock, IO, Ref }
-import io.circe.Json
+import io.circe.literal.*
 import io.circe.parser.parse
 import munit.CatsEffectSuite
 import org.typelevel.log4cats.LoggerFactory
@@ -61,32 +61,31 @@ class CloudWatchJsonLoggerSuite extends CatsEffectSuite:
     yield
       assertEquals(out.size, 1)
       assert(!out.head.contains("\n"))
-      assertEquals(
-        parse(out.head),
-        Right(
-          Json.obj(
-            "timestamp"  -> Json.fromString(expectedTimestamp),
-            "level"      -> Json.fromString("ERROR"),
-            "message"    -> Json.fromString("Failed to publish update"),
-            "logger"     -> Json.fromString("dev.faustin0.bus.bot.ingest.WebhookHandler"),
-            "service"    -> Json.obj(
-              "name"    -> Json.fromString("lambda-ingest"),
-              "version" -> Json.fromString("v1.2.3")
-            ),
-            "faas"       -> Json.obj("invocation_id" -> Json.fromString("req-123")),
-            "trace_id"   -> Json.fromString("4bf92f3577b34da6a3ce929d0e0e4736"),
-            "span_id"    -> Json.fromString("00f067aa0ba902b7"),
-            "attributes" -> Json.obj(
-              "chat_id"   -> Json.fromString("99"),
-              "update_id" -> Json.fromString("42")
-            ),
-            "error"      -> Json.obj(
-              "type"    -> Json.fromString(boom.getClass.getName),
-              "message" -> Json.fromString("SQS unavailable")
-            )
-          )
-        )
-      )
+      val expected =
+        json"""{
+          "timestamp": $expectedTimestamp,
+          "level": "ERROR",
+          "message": "Failed to publish update",
+          "logger": "dev.faustin0.bus.bot.ingest.WebhookHandler",
+          "service": {
+            "name": "lambda-ingest",
+            "version": "v1.2.3"
+          },
+          "faas": {
+            "invocation_id": "req-123"
+          },
+          "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+          "span_id": "00f067aa0ba902b7",
+          "attributes": {
+            "chat_id": "99",
+            "update_id": "42"
+          },
+          "error": {
+            "type": ${boom.getClass.getName},
+            "message": "SQS unavailable"
+          }
+        }"""
+      assertEquals(parse(out.head), Right(expected))
   }
 
   test("omits optional fields (version, logger, faas, trace_id, span_id, attributes) when absent") {
@@ -107,27 +106,27 @@ class CloudWatchJsonLoggerSuite extends CatsEffectSuite:
       assertEquals(
         parse(out(0)),
         Right(
-          Json.obj(
-            "timestamp" -> Json.fromString(expectedTimestamp),
-            "level"     -> Json.fromString("INFO"),
-            "message"   -> Json.fromString("Started"),
-            "service"   -> Json.obj("name" -> Json.fromString("lambda-ingest"))
-          )
+          json"""{
+            "timestamp": $expectedTimestamp,
+            "level": "INFO",
+            "message": "Started",
+            "service": { "name": "lambda-ingest" }
+          }"""
         )
       )
       assertEquals(
         parse(out(1)),
         Right(
-          Json.obj(
-            "timestamp" -> Json.fromString(expectedTimestamp),
-            "level"     -> Json.fromString("ERROR"),
-            "message"   -> Json.fromString("Unexpected error"),
-            "service"   -> Json.obj("name" -> Json.fromString("lambda-ingest")),
-            "error"     -> Json.obj(
-              "type"    -> Json.fromString(nameless.getClass.getName),
-              "message" -> Json.fromString(nameless.toString)
-            )
-          )
+          json"""{
+            "timestamp": $expectedTimestamp,
+            "level": "ERROR",
+            "message": "Unexpected error",
+            "service": { "name": "lambda-ingest" },
+            "error": {
+              "type": ${nameless.getClass.getName},
+              "message": ${nameless.toString}
+            }
+          }"""
         )
       )
   }
