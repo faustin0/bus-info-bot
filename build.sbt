@@ -31,8 +31,11 @@ lazy val scala213Settings = Seq(
   )
 )
 
-lazy val scala3JsSettings = Seq(
-  scalaVersion                    := "3.9.0",
+lazy val scala3CommonSettings = Seq(
+  scalaVersion := "3.9.0"
+)
+
+lazy val scala3JsSettings = scala3CommonSettings ++ Seq(
   scalaJSUseMainModuleInitializer := false,
   scalaJSLinkerConfig ~= (_.withModuleKind(ModuleKind.ESModule)
     .withOutputPatterns(OutputPatterns.fromJSFile("index.mjs")))
@@ -40,10 +43,20 @@ lazy val scala3JsSettings = Seq(
 
 lazy val root = (project in file("."))
   .disablePlugins(TpolecatPlugin)
-  .aggregate(pollingBot, lambdaIngest)
+  .aggregate(pollingBot, observability.js, observability.jvm, lambdaIngest)
   .settings(
     name           := "bus-info-bot",
     publish / skip := true
+  )
+
+lazy val observability = crossProject(JSPlatform, JVMPlatform)
+  .crossType(CrossType.Full)
+  .in(file("modules/observability"))
+  .enablePlugins(TpolecatPlugin)
+  .settings(
+    scala3CommonSettings,
+    name := "observability",
+    libraryDependencies ++= observabilityDependencies ++ observabilityTestDependencies
   )
 
 lazy val pollingBot = Project("polling-bot", file("modules/polling-bot"))
@@ -60,6 +73,7 @@ lazy val pollingBot = Project("polling-bot", file("modules/polling-bot"))
 
 lazy val lambdaIngest = Project("lambda-ingest", file("modules/lambda-ingest"))
   .enablePlugins(ScalaJSPlugin, TpolecatPlugin)
+  .dependsOn(observability.js)
   .settings(
     scala3JsSettings,
     name         := "lambda-ingest",

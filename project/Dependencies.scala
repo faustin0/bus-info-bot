@@ -42,6 +42,17 @@ object Dependencies {
     "org.typelevel"  %% "cats-effect-laws"                % catsEffectVersion          % Test
   )
 
+  lazy val observabilityDependencies = Seq(
+    "org.typelevel" %% "cats-effect"   % catsEffectVersion,
+    "org.typelevel" %% "log4cats-core" % log4catsVersion,
+    "io.circe"      %% "circe-core"    % circeVersion
+  )
+
+  lazy val observabilityTestDependencies = Seq(
+    "io.circe"      %% "circe-parser"      % circeVersion           % Test,
+    "org.typelevel" %% "munit-cats-effect" % munitCatsEffectVersion % Test
+  )
+
   lazy val lambdaIngestDependencies = Seq(
     "org.typelevel" %% "cats-effect"  % catsEffectVersion,
     "io.circe"      %% "circe-core"   % circeVersion,
