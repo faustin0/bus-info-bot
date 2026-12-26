@@ -101,6 +101,13 @@ resource "aws_lambda_function" "ingest" {
   filename         = var.lambda_zip_path
   source_code_hash = filebase64sha256(var.lambda_zip_path)
 
+  logging_config {
+    log_format            = "JSON"
+    application_log_level = "INFO"
+    system_log_level      = "WARN"
+    log_group             = aws_cloudwatch_log_group.lambda_ingest.name
+  }
+
   environment {
     variables = {
       APP_VERSION                   = var.app_version
