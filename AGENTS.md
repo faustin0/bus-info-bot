@@ -4,7 +4,9 @@ Guidelines for coding agents working in `bus-info-bot`.
 
 ## Repository Layout
 
-- `modules/lambda-ingest`: Scala 3.3 LTS + Scala.js serverless webhook ingestion Lambda (Cats Effect 3, Circe, MUnit). Compiled with `TpolecatPlugin` in `CiMode` (strict warnings treated as errors).
+- `modules/observability`: Shared Scala 3.3 LTS cross-platform (`JSPlatform` + `JVMPlatform`) observability module (`log4cats-core` `SelfAwareStructuredLogger`/`LoggerFactory`, W3C `traceparent` `TraceContext`, CloudWatch EMF `MetricsEmitter`). Compiled with `TpolecatPlugin` in `CiMode`.
+- `modules/lambda-ingest`: Scala 3.3 LTS + Scala.js serverless webhook ingestion Lambda (Cats Effect 3, Circe, MUnit), depending on `observability.js`. Compiled with `TpolecatPlugin` in `CiMode` (strict warnings treated as errors).
+- `serverless` (sbt aggregator): Aggregates all serverless modules (`observabilityJS`, `observabilityJVM`, `lambda-ingest`).
 - `modules/polling-bot`: Legacy Telegram bot on Scala 2.13 (JVM, Cats Effect 3, http4s, fs2, Canoe, Circe, ScalaTest).
 - `infra/`: Terraform stack for the serverless ingest resources.
 
@@ -17,9 +19,10 @@ Always prefer high-level, idiomatic functional programming and built-in library 
 - **Circe**:
   - Prefer `Decoder` combinators (`.at`, `.or`, `.ensure`, `.emap`, `.handleError`, `NonEmptyList.reduceLeft(_ or _)`) and Scala 3 derivation (`derives ConfiguredDecoder` / `ConfiguredDecoder.derived` with `Configuration.default.withSnakeCaseMemberNames` or `.withDefaults`) over manual `HCursor`/`ACursor` traversal (`downField` chains) or unnecessary intermediate DTOs.
   - Decode directly into domain models whenever combinators express the extraction cleanly.
+  - In tests, prefer `circe-literal` (`json"""..."""`) for compile-time-validated JSON fixtures and assertions over manual `Json.obj` / `Json.from*` trees.
 - **Cats & Cats Effect**:
   - Use `cats.syntax.all.*` and standard typeclass combinators (`mapN`, `tupled`, `foldK`, `<+>`, `leftMap`, `as`, `void`, `widen`, `handleError`, `handleErrorWith`) instead of ad-hoc patterns like `.flatten.headOption` or manual `match` boilerplate.
-  - Prefer standard Cats Effect capability typeclasses (`Clock[F]`, `Console[F]`, `Env[F]`) over passing ad-hoc effectful functions (e.g., `nowIso: F[String]`).
+  - Prefer standard Cats Effect capability typeclasses (`Clock[F]` including `Clock[F].timed`, `UUIDGen[F]`, `Env[F]`) over passing ad-hoc effectful functions or calling impure JVM/JS APIs (`UUID.randomUUID()`, `System.currentTimeMillis()`, `System.nanoTime()`).
   - Prefer total data structures and operations (e.g., `NonEmptyList.of(...).reduceLeft(...)` instead of partial `List.reduceLeft`).
 - **Keep dependencies lean in `lambda-ingest`**:
   - `lambda-ingest` targets Scala.js on AWS Lambda (`nodejs24.x`). Leverage what `cats-effect` / `cats-core` and `circe-core` already provide before adding new libraries.
@@ -28,7 +31,10 @@ Always prefer high-level, idiomatic functional programming and built-in library 
 
 ## Observability & Structured Logging
 
-- Follow the **OpenTelemetry (OTel) Logs Data Model and Semantic Conventions** for structured JSON logs in serverless modules (`timestamp`, `severity_text`, `severity_number`, `body`, `service.name`, `service.version`, and `exception.type` / `exception.message` / `exception.stacktrace` on errors) rather than inventing custom JSON field names.
+- Use `modules/observability` in serverless modules:
+  - Application services must depend only on Typelevel `log4cats-core` (`LoggerFactory[F]` / `SelfAwareStructuredLogger[F]`), never custom logger interfaces, `Console[F]`, or `console.log`.
+  - Structured JSON logs follow AWS Lambda JSON logging + OpenTelemetry semantic fields (`timestamp`, `level`, `message`, `logger`, `service.{name,version}`, `faas.invocation_id`, `trace_id`, `span_id`, `attributes`, `error.{type,message}`), written via `PlatformLogSink.stdout` (`process.stdout.write` on JS) with Scala-side `LogLevel` short-circuit filtering aligned with `AWS_LAMBDA_LOG_LEVEL`.
+  - Propagate W3C `traceparent` via `TraceContext` (`UUIDGen[F]`) across HTTP/SQS boundaries, and emit custom metrics via CloudWatch EMF (`MetricsEmitter[F]` / `CloudWatchEmfEmitter`) keeping high-cardinality fields (`trace_id`, `span_id`, `update_id`, `chat_id`) strictly in `properties`, never in `dimensions`.
 
 ## Domain Modeling & Boundaries
 
@@ -44,8 +50,8 @@ This repo uses **sbt 2.x**, which runs the native thin client (`sbtn`) by defaul
 Always format and test the affected module(s) after changes:
 
 ```bash
-# lambda-ingest (Scala 3 + Scala.js)
-sbt ";lambda-ingest/scalafmtCheckAll; lambda-ingest/test"
+# serverless modules (observabilityJS, observabilityJVM, lambda-ingest)
+sbt ";serverless/scalafmtCheckAll; serverless/test; lambda-ingest/fullLinkJS"
 
 # polling-bot (Scala 2.13 JVM)
 sbt ";polling-bot/scalafmtCheckAll; polling-bot/test"
