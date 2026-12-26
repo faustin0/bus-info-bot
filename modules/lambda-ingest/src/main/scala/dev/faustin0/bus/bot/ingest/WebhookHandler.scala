@@ -2,6 +2,8 @@ package dev.faustin0.bus.bot.ingest
 
 import java.util.concurrent.TimeUnit
 
+import scala.concurrent.duration.FiniteDuration
+
 import cats.MonadThrow
 import cats.data.NonEmptyList
 import cats.effect.Clock
@@ -20,57 +22,69 @@ final class WebhookHandler[F[_]: MonadThrow: Clock: UUIDGen: LoggerFactory](
   private val logger: SelfAwareStructuredLogger[F] = LoggerFactory[F].getLogger
 
   def handle(request: WebhookRequest, traceCtx: TraceContext): F[HttpResponse] =
+    for
+      timed            <- Clock[F].timed(process(request, traceCtx))
+      (elapsed, result) = timed
+      _                <- observe(result, traceCtx, elapsed)
+    yield result.response
+
+  private def process(request: WebhookRequest, traceCtx: TraceContext): F[HandleResult] =
     SecretVerifier.verify(request.headers, expectedSecret) match
-      case Left(err) =>
-        logger.warn(Map("reason" -> secretErrorReason(err)))("Unauthorized webhook request") *>
-          emitMetric(WebhookOutcome.Unauthorized, None, baseProperties(traceCtx))
-            .as(HttpResponse(403, "Forbidden"))
-
-      case Right(_) =>
+      case Left(err) => HandleResult.Unauthorized(err).pure[F]
+      case Right(_)  =>
         TelegramUpdateParser.parse(request.rawBody) match
-          case Left(err) =>
-            logger.warn(Map("reason" -> parseErrorReason(err)))("Malformed or non-update Telegram payload ignored") *>
-              emitMetric(WebhookOutcome.Ignored, None, baseProperties(traceCtx))
-                .as(HttpResponse(200, "Ignored"))
-
+          case Left(err)   => HandleResult.Ignored(err).pure[F]
           case Right(meta) =>
             for
-              childSpan            <- traceCtx.childSpan[F]
-              message               = SqsMessage(
-                                        body = request.rawBody,
-                                        groupId = meta.chatId.getOrElse(s"update-${meta.updateId}"),
-                                        deduplicationId = meta.updateId.toString,
-                                        traceparent = childSpan.toTraceparent
-                                      )
-              timed                <- Clock[F].timed(publisher.publish(message).attempt)
-              (elapsed, publishRes) = timed
-              latencyMs             = elapsed.toUnit(TimeUnit.MILLISECONDS)
-              logCtx                = Map("update_id" -> meta.updateId.toString) ++ meta.chatId.map("chat_id" -> _)
-              props                 = baseProperties(traceCtx) ++ logCtx
-              response             <- publishRes match
-                                        case Right(_)  =>
-                                          logger.info(logCtx)("Update forwarded to SQS") *>
-                                            emitMetric(WebhookOutcome.Accepted, Some(latencyMs), props)
-                                              .as(HttpResponse(200, "OK"))
-                                        case Left(err) =>
-                                          logger.error(logCtx, err)("Failed to publish update to SQS") *>
-                                            emitMetric(WebhookOutcome.Error, Some(latencyMs), props)
-                                              .as(HttpResponse(500, "Internal Error"))
-            yield response
+              childSpan  <- traceCtx.childSpan[F]
+              message     = SqsMessage(
+                              body = request.rawBody,
+                              groupId = meta.chatId.getOrElse(s"update-${meta.updateId}"),
+                              deduplicationId = meta.updateId.toString,
+                              traceparent = childSpan.toTraceparent
+                            )
+              publishRes <- publisher.publish(message).attempt
+            yield publishRes.fold(
+              HandleResult.PublishFailed(meta, _),
+              _ => HandleResult.Accepted(meta)
+            )
 
-  private def emitMetric(
+  private def observe(result: HandleResult, traceCtx: TraceContext, elapsed: FiniteDuration): F[Unit] =
+    val latencyMs = elapsed.toUnit(TimeUnit.MILLISECONDS)
+    val baseProps = baseProperties(traceCtx)
+    result match
+      case HandleResult.Unauthorized(err) =>
+        logger.warn(Map("reason" -> secretErrorReason(err)))("Unauthorized webhook request") *>
+          emitMetrics(result.outcome, latencyMs, baseProps)
+
+      case HandleResult.Ignored(err) =>
+        logger.warn(Map("reason" -> parseErrorReason(err)))("Malformed or non-update Telegram payload ignored") *>
+          emitMetrics(result.outcome, latencyMs, baseProps)
+
+      case HandleResult.Accepted(meta) =>
+        val ctx = metaContext(meta)
+        logger.info(ctx)("Update forwarded to SQS") *>
+          emitMetrics(result.outcome, latencyMs, baseProps ++ ctx)
+
+      case HandleResult.PublishFailed(meta, err) =>
+        val ctx = metaContext(meta)
+        logger.error(ctx, err)("Failed to publish update to SQS") *>
+          emitMetrics(result.outcome, latencyMs, baseProps ++ ctx)
+
+  private def emitMetrics(
     outcome: WebhookOutcome,
-    sqsLatencyMs: Option[Double],
+    latencyMs: Double,
     properties: Map[String, String]
   ): F[Unit] =
-    val requestMetric = MetricDatum("WebhookRequests", 1.0, EmfUnit.Count)
-    val latencyMetric = sqsLatencyMs.map(MetricDatum("SqsPublishLatencyMs", _, EmfUnit.Milliseconds))
     metrics.emit(
       EmfMetric(
         namespace = MetricsNamespace,
         dimensionSets = DimensionSets,
         dimensions = Map("Service" -> ServiceName, "Outcome" -> outcome.value),
-        metrics = NonEmptyList(requestMetric, latencyMetric.toList),
+        metrics = NonEmptyList.of(
+          MetricDatum("WebhookRequests", 1.0, EmfUnit.Count),
+          MetricDatum("WebhookLatencyMs", latencyMs, EmfUnit.Milliseconds)
+        ),
         properties = properties
       )
     )
@@ -83,8 +97,22 @@ object WebhookHandler:
   private val DimensionSets: NonEmptyList[List[String]] =
     NonEmptyList.of(List("Service", "Outcome"), List("Service"))
 
+  private enum HandleResult(val outcome: WebhookOutcome, val response: HttpResponse):
+
+    case Unauthorized(err: SecretVerificationError)
+        extends HandleResult(WebhookOutcome.Unauthorized, HttpResponse(403, "Forbidden"))
+
+    case Ignored(err: ParseError)     extends HandleResult(WebhookOutcome.Ignored, HttpResponse(200, "Ignored"))
+    case Accepted(meta: TelegramMeta) extends HandleResult(WebhookOutcome.Accepted, HttpResponse(200, "OK"))
+
+    case PublishFailed(meta: TelegramMeta, cause: Throwable)
+        extends HandleResult(WebhookOutcome.Error, HttpResponse(500, "Internal Error"))
+
   private def baseProperties(traceCtx: TraceContext): Map[String, String] =
     Map("trace_id" -> traceCtx.traceId, "span_id" -> traceCtx.spanId)
+
+  private def metaContext(meta: TelegramMeta): Map[String, String] =
+    Map("update_id" -> meta.updateId.toString) ++ meta.chatId.map("chat_id" -> _)
 
   private def secretErrorReason(err: SecretVerificationError): String = err match
     case SecretVerificationError.EmptyExpectedSecret => "empty_expected_secret"
