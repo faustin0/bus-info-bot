@@ -32,7 +32,7 @@ lazy val scala213Settings = Seq(
 )
 
 lazy val scala3JsSettings = Seq(
-  scalaVersion                    := "3.3.9",
+  scalaVersion                    := "3.9.0",
   scalaJSUseMainModuleInitializer := false,
   scalaJSLinkerConfig ~= (_.withModuleKind(ModuleKind.ESModule)
     .withOutputPatterns(OutputPatterns.fromJSFile("index.mjs")))
