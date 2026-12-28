@@ -43,6 +43,14 @@ Always prefer high-level, idiomatic functional programming and built-in library 
 - **Push fallback and adaptation policies to the boundary that needs them**: When a downstream integration requires a non-empty key, default value, or specific formatting, perform that adaptation at the orchestration or edge layer that talks to that integration.
 - **Do not use booleans to validate** if that make use lose context.
 
+## Testing Guidelines
+
+- **Tests must be refactoring-safe**: High-level / application-module tests should verify business behavior, contracts, and invariants — not brittle implementation details. Changing log wording, log level, or internal formatting must not break business tests.
+- **Do not re-test `observability` specs in consumer modules**:
+  - JSON log schema (`timestamp`, `level`, `message`, `logger`, `service`, `faas`, `attributes`, `error`) and CloudWatch EMF wire format (`_aws`, `CloudWatchMetrics`, serialization) are tested exclusively in `modules/observability`.
+  - In consumer tests (e.g., `lambda-ingest`), never assert on exact log messages, log levels, or full log JSON objects. Only assert invariants that belong to the consumer — such as ensuring secrets/tokens never leak into logs or metrics, and verifying trace propagation (`trace_id`/`span_id`/`traceparent`) without asserting unrelated log fields.
+  - For metrics in consumer tests, capture `EmfMetric` values directly via a recording `MetricsEmitter` stub (e.g., `ObservabilityTestFixtures.recordingMetricsEmitter`) instead of serializing and re-parsing EMF JSON.
+
 ## Tooling & Verification
 
 - **Metals MCP server (when available)**: Prefer Metals MCP tools during development for fast inner-loop feedback.

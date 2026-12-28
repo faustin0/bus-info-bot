@@ -7,15 +7,7 @@ import scala.concurrent.duration.*
 import cats.effect.{ Clock, IO, Ref }
 import cats.effect.std.UUIDGen
 import dev.faustin0.bus.bot.ingest.edge.{ Base64Decoder, NodeBuffer }
-import dev.faustin0.bus.bot.observability.{
-  CloudWatchLoggerFactory,
-  LogLevel,
-  LogSink,
-  MetricsEmitter,
-  ObservabilityTestFixtures,
-  ServiceInfo,
-  TraceContext
-}
+import dev.faustin0.bus.bot.observability.{ MetricsEmitter, ObservabilityTestFixtures, TraceContext }
 import io.circe.literal.*
 import io.circe.parser.parse
 import munit.CatsEffectSuite
@@ -47,11 +39,7 @@ class LambdaEventCodecSuite extends CatsEffectSuite:
       given UUIDGen[IO]      <- deterministicUUIDGen(List(childUuid))
       pub                     = new SqsPublisher[IO]:
                                   override def publish(msg: SqsMessage): IO[Unit] = queue.update(_ :+ msg)
-      given LoggerFactory[IO] = CloudWatchLoggerFactory.make[IO](
-                                  service = ServiceInfo("lambda-ingest"),
-                                  sink = LogSink.noop[IO],
-                                  minLevel = LogLevel.Info
-                                )
+      given LoggerFactory[IO] = noopLoggerFactory
       handler                 = new WebhookHandler[IO](validSecret, pub, MetricsEmitter.noop[IO])
       resp                   <- handler.handle(request, traceCtx)
       msgs                   <- queue.get
