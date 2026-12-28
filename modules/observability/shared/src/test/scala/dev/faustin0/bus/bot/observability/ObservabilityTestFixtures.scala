@@ -7,6 +7,7 @@ import scala.concurrent.duration.*
 import cats.Applicative
 import cats.effect.{ Clock, IO, Ref }
 import cats.effect.std.UUIDGen
+import org.typelevel.log4cats.LoggerFactory
 
 object ObservabilityTestFixtures:
 
@@ -41,3 +42,10 @@ object ObservabilityTestFixtures:
 
   def recordingSink(ref: Ref[IO, Vector[String]]): LogSink[IO] =
     line => ref.update(_ :+ line)
+
+  def recordingMetricsEmitter(ref: Ref[IO, Vector[EmfMetric]]): MetricsEmitter[IO] =
+    metric => ref.update(_ :+ metric)
+
+  // Lightweight no-op LoggerFactory avoids pulling in log4cats-noop in test dependencies.
+  def noopLoggerFactory(using Clock[IO]): LoggerFactory[IO] =
+    CloudWatchLoggerFactory.make[IO](ServiceInfo("test"), LogSink.noop[IO], LogLevel.Off)

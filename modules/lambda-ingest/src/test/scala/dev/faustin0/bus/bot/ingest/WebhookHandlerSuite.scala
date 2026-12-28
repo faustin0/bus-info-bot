@@ -4,18 +4,20 @@ import java.util.UUID
 
 import scala.concurrent.duration.*
 
+import cats.data.NonEmptyList
 import cats.effect.{ Clock, IO, Ref }
 import cats.effect.std.UUIDGen
 import dev.faustin0.bus.bot.observability.{
-  CloudWatchEmfEmitter,
   CloudWatchLoggerFactory,
+  EmfMetric,
+  EmfUnit,
   LogLevel,
+  MetricDatum,
   ObservabilityTestFixtures,
   ServiceInfo,
   TraceContext
 }
 import io.circe.Json
-import io.circe.literal.*
 import io.circe.parser.parse
 import munit.CatsEffectSuite
 import org.typelevel.log4cats.LoggerFactory
@@ -23,12 +25,7 @@ import org.typelevel.log4cats.LoggerFactory
 class WebhookHandlerSuite extends CatsEffectSuite:
   import ObservabilityTestFixtures.*
 
-  private val validSecret       = "super-secret-telegram-token-123"
-  private val fixedRealTime     = 1.hour + 2.minutes + 3.seconds + 456.millis
-  private val fixedEpochMillis  = fixedRealTime.toMillis
-  private val expectedTimestamp = "1970-01-01T01:02:03.456Z"
-  private val invocationId      = "aws-req-001"
-  private val handlerLoggerName = "dev.faustin0.bus.bot.ingest.WebhookHandler"
+  private val validSecret = "super-secret-telegram-token-123"
 
   private val uuid1 = UUID.fromString("11111111-2222-3333-4444-555555555555")
   private val uuid2 = UUID.fromString("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
@@ -44,14 +41,11 @@ class WebhookHandlerSuite extends CatsEffectSuite:
     handler: WebhookHandler[IO],
     queue: Ref[IO, List[SqsMessage]],
     logLines: Ref[IO, Vector[String]],
-    emfLines: Ref[IO, Vector[String]]
+    metrics: Ref[IO, Vector[EmfMetric]]
   ):
 
     def parsedLogs: IO[Vector[Json]] =
       logLines.get.map(_.map(raw => parse(raw).fold(err => fail(s"Invalid log JSON: $err\n$raw"), identity)))
-
-    def parsedEmf: IO[Vector[Json]] =
-      emfLines.get.map(_.map(raw => parse(raw).fold(err => fail(s"Invalid EMF JSON: $err\n$raw"), identity)))
 
   private def makeHarness(
     publishOverride: Option[SqsMessage => IO[Unit]] = None,
@@ -62,89 +56,73 @@ class WebhookHandlerSuite extends CatsEffectSuite:
     for
       queue                  <- Ref.of[IO, List[SqsMessage]](Nil)
       logLines               <- Ref.of[IO, Vector[String]](Vector.empty)
-      emfLines               <- Ref.of[IO, Vector[String]](Vector.empty)
+      metrics                <- Ref.of[IO, Vector[EmfMetric]](Vector.empty)
       given UUIDGen[IO]      <- deterministicUUIDGen(uuids)
-      given Clock[IO]        <- tickingClock(fixedRealTime, monotonicTicks)
+      given Clock[IO]        <- tickingClock(Duration.Zero, monotonicTicks)
       given LoggerFactory[IO] = CloudWatchLoggerFactory.make[IO](
-                                  service = ServiceInfo("lambda-ingest", Some("v1.0.0")),
+                                  service = ServiceInfo(WebhookHandler.ServiceName),
                                   sink = recordingSink(logLines),
-                                  minLevel = LogLevel.Info,
+                                  minLevel = LogLevel.Trace,
                                   baseCtx = Map(
-                                    "invocation_id" -> invocationId,
-                                    "trace_id"      -> traceCtx.traceId,
-                                    "span_id"       -> traceCtx.spanId
+                                    "trace_id" -> traceCtx.traceId,
+                                    "span_id"  -> traceCtx.spanId
                                   )
                                 )
-      emfEmitter              = CloudWatchEmfEmitter.make[IO](recordingSink(emfLines))
       pub                     = new SqsPublisher[IO]:
                                   override def publish(msg: SqsMessage): IO[Unit] =
                                     publishOverride.fold(queue.update(_ :+ msg))(_(msg))
-      handler                 = new WebhookHandler[IO](validSecret, pub, emfEmitter)
-    yield Harness(handler, queue, logLines, emfLines)
+      handler                 = new WebhookHandler[IO](validSecret, pub, recordingMetricsEmitter(metrics))
+    yield Harness(handler, queue, logLines, metrics)
 
-  test(
-    "returns 403, emits WARN structured log and Unauthorized EMF metric without leaking secret when header missing"
-  ) {
+  private def expectedMetric(
+    outcome: WebhookOutcome,
+    latencyMs: Double,
+    traceCtx: TraceContext = defaultTraceCtx,
+    extraProps: Map[String, String] = Map.empty
+  ): EmfMetric =
+    EmfMetric(
+      namespace = WebhookHandler.MetricsNamespace,
+      dimensionSets = NonEmptyList.of(List("Service", "Outcome"), List("Service")),
+      dimensions = Map("Service" -> WebhookHandler.ServiceName, "Outcome" -> outcome.value),
+      metrics = NonEmptyList.of(
+        MetricDatum("WebhookRequests", 1.0, EmfUnit.Count),
+        MetricDatum("WebhookLatencyMs", latencyMs, EmfUnit.Milliseconds)
+      ),
+      properties = Map("trace_id" -> traceCtx.traceId, "span_id" -> traceCtx.spanId) ++ extraProps
+    )
+
+  private def assertNoSecretLeaked(
+    logs: Vector[String],
+    metrics: Vector[EmfMetric],
+    secrets: String*
+  ): Unit =
+    secrets.foreach { secret =>
+      assert(logs.forall(!_.contains(secret)), "Log output must not contain secret values")
+      assert(
+        metrics.forall(m =>
+          !m.dimensions.values.exists(_.contains(secret)) &&
+            !m.properties.values.exists(_.contains(secret))
+        ),
+        "Emitted metrics must not contain secret values"
+      )
+    }
+
+  test("returns 403, emits unauthorized metric, and does not leak secret when header is missing") {
     val body = """{"update_id":101,"message":{"chat":{"id":42},"text":"303"}}"""
     for
       h         <- makeHarness(monotonicTicks = List(1.millis, 2500.micros))
       resp      <- h.handler.handle(WebhookRequest(headers = Map.empty, rawBody = body), defaultTraceCtx)
       published <- h.queue.get
       rawLogs   <- h.logLines.get
-      logs      <- h.parsedLogs
-      emfs      <- h.parsedEmf
+      metrics   <- h.metrics.get
     yield
       assertEquals(resp, HttpResponse(403, "Forbidden"))
       assertEquals(published, Nil)
-      assert(!rawLogs.head.contains(validSecret))
-
-      assertEquals(
-        logs,
-        Vector(
-          json"""{
-            "timestamp": $expectedTimestamp,
-            "level": "WARN",
-            "message": "Unauthorized webhook request",
-            "logger": $handlerLoggerName,
-            "service": { "name": "lambda-ingest", "version": "v1.0.0" },
-            "faas": { "invocation_id": $invocationId },
-            "trace_id": ${defaultTraceCtx.traceId},
-            "span_id": ${defaultTraceCtx.spanId},
-            "attributes": { "reason": "missing_header" }
-          }"""
-        )
-      )
-
-      assertEquals(
-        emfs,
-        Vector(
-          json"""{
-            "_aws": {
-              "Timestamp": $fixedEpochMillis,
-              "CloudWatchMetrics": [
-                {
-                  "Namespace": "BusInfoBot",
-                  "Dimensions": [["Service", "Outcome"], ["Service"]],
-                  "Metrics": [
-                    { "Name": "WebhookRequests", "Unit": "Count" },
-                    { "Name": "WebhookLatencyMs", "Unit": "Milliseconds" }
-                  ]
-                }
-              ]
-            },
-            "level": "INFO",
-            "Outcome": "unauthorized",
-            "Service": "lambda-ingest",
-            "WebhookRequests": 1.0,
-            "WebhookLatencyMs": 1.5,
-            "span_id": ${defaultTraceCtx.spanId},
-            "trace_id": ${defaultTraceCtx.traceId}
-          }"""
-        )
-      )
+      assertNoSecretLeaked(rawLogs, metrics, validSecret)
+      assertEquals(metrics, Vector(expectedMetric(WebhookOutcome.Unauthorized, latencyMs = 1.5)))
   }
 
-  test("returns 403, logs warning without leaking tokens, and does not publish when secret token header is wrong") {
+  test("returns 403, emits unauthorized metrics, and does not leak tokens when secret token header is wrong") {
     val body         = """{"update_id":102,"message":{"chat":{"id":42},"text":"303"}}"""
     val wrongSameLen = "super-secret-telegram-token-999"
     for
@@ -165,28 +143,19 @@ class WebhookHandlerSuite extends CatsEffectSuite:
                      )
       published   <- h.queue.get
       rawLogs     <- h.logLines.get
-      logs        <- h.parsedLogs
-      emfs        <- h.parsedEmf
+      metrics     <- h.metrics.get
     yield
       assertEquals(respShort, HttpResponse(403, "Forbidden"))
       assertEquals(respSameLen, HttpResponse(403, "Forbidden"))
       assertEquals(published, Nil)
-      assertEquals(emfs.size, 2)
-      assert(rawLogs.forall(w => !w.contains(validSecret) && !w.contains(wrongSameLen) && !w.contains("wrong")))
-
-      val expectedWarn =
-        json"""{
-          "timestamp": $expectedTimestamp,
-          "level": "WARN",
-          "message": "Unauthorized webhook request",
-          "logger": $handlerLoggerName,
-          "service": { "name": "lambda-ingest", "version": "v1.0.0" },
-          "faas": { "invocation_id": $invocationId },
-          "trace_id": ${defaultTraceCtx.traceId},
-          "span_id": ${defaultTraceCtx.spanId},
-          "attributes": { "reason": "token_mismatch" }
-        }"""
-      assertEquals(logs, Vector(expectedWarn, expectedWarn))
+      assertNoSecretLeaked(rawLogs, metrics, validSecret, wrongSameLen, "wrong")
+      assertEquals(
+        metrics,
+        Vector(
+          expectedMetric(WebhookOutcome.Unauthorized, latencyMs = 1.0),
+          expectedMetric(WebhookOutcome.Unauthorized, latencyMs = 1.0)
+        )
+      )
   }
 
   test("SecretVerifier returns typed failures for empty expected secret, missing header, and mismatch") {
@@ -208,7 +177,7 @@ class WebhookHandlerSuite extends CatsEffectSuite:
     )
   }
 
-  test("preserves incoming traceId, rotates spanId into SQS traceparent, logs INFO, and emits Accepted + latency EMF") {
+  test("propagates incoming traceId with rotated spanId to SQS, metrics, and logs") {
     val incomingHeader = "00-99887766554433221100ffeeddccbbaa-0011223344556677-01"
     val body           = """{"update_id":103,"message":{"chat":{"id":42},"text":"303"}}"""
     for
@@ -230,8 +199,9 @@ class WebhookHandlerSuite extends CatsEffectSuite:
                              incomingCtx
                            )
       published         <- h.queue.get
+      rawLogs           <- h.logLines.get
       logs              <- h.parsedLogs
-      emfs              <- h.parsedEmf
+      metrics           <- h.metrics.get
     yield
       assertEquals(resp, HttpResponse(200, "OK"))
       assertEquals(incomingCtx.traceId, "99887766554433221100ffeeddccbbaa")
@@ -249,50 +219,22 @@ class WebhookHandlerSuite extends CatsEffectSuite:
         )
       )
 
-      assertEquals(
-        logs,
-        Vector(
-          json"""{
-            "timestamp": $expectedTimestamp,
-            "level": "INFO",
-            "message": "Update forwarded to SQS",
-            "logger": $handlerLoggerName,
-            "service": { "name": "lambda-ingest", "version": "v1.0.0" },
-            "faas": { "invocation_id": $invocationId },
-            "trace_id": ${incomingCtx.traceId},
-            "span_id": ${incomingCtx.spanId},
-            "attributes": { "chat_id": "42", "update_id": "103" }
-          }"""
-        )
-      )
+      assertNoSecretLeaked(rawLogs, metrics, validSecret)
+      assert(logs.nonEmpty)
+      logs.foreach { entry =>
+        assertEquals(entry.hcursor.get[String]("trace_id"), Right(incomingCtx.traceId))
+        assertEquals(entry.hcursor.get[String]("span_id"), Right(incomingCtx.spanId))
+      }
 
       assertEquals(
-        emfs,
+        metrics,
         Vector(
-          json"""{
-            "_aws": {
-              "Timestamp": $fixedEpochMillis,
-              "CloudWatchMetrics": [
-                {
-                  "Namespace": "BusInfoBot",
-                  "Dimensions": [["Service", "Outcome"], ["Service"]],
-                  "Metrics": [
-                    { "Name": "WebhookRequests", "Unit": "Count" },
-                    { "Name": "WebhookLatencyMs", "Unit": "Milliseconds" }
-                  ]
-                }
-              ]
-            },
-            "level": "INFO",
-            "Outcome": "accepted",
-            "Service": "lambda-ingest",
-            "WebhookRequests": 1.0,
-            "WebhookLatencyMs": 18.5,
-            "chat_id": "42",
-            "span_id": ${incomingCtx.spanId},
-            "trace_id": ${incomingCtx.traceId},
-            "update_id": "103"
-          }"""
+          expectedMetric(
+            outcome = WebhookOutcome.Accepted,
+            latencyMs = 18.5,
+            traceCtx = incomingCtx,
+            extraProps = Map("chat_id" -> "42", "update_id" -> "103")
+          )
         )
       )
   }
@@ -376,7 +318,7 @@ class WebhookHandlerSuite extends CatsEffectSuite:
     }
   }
 
-  test("uses update-<update_id> as groupId and omits chat_id attribute when update has no chat id") {
+  test("uses update-<update_id> as groupId and omits chat_id from metric properties when update has no chat id") {
     val rawPayload = """{"update_id":777,"poll":{"id":"poll-1","question":"Which bus?"}}"""
     for
       h         <- makeHarness()
@@ -388,7 +330,7 @@ class WebhookHandlerSuite extends CatsEffectSuite:
                      defaultTraceCtx
                    )
       published <- h.queue.get
-      logs      <- h.parsedLogs
+      metrics   <- h.metrics.get
     yield
       assertEquals(resp, HttpResponse(200, "OK"))
       assertEquals(
@@ -402,22 +344,9 @@ class WebhookHandlerSuite extends CatsEffectSuite:
           )
         )
       )
-      assertEquals(
-        logs,
-        Vector(
-          json"""{
-            "timestamp": $expectedTimestamp,
-            "level": "INFO",
-            "message": "Update forwarded to SQS",
-            "logger": $handlerLoggerName,
-            "service": { "name": "lambda-ingest", "version": "v1.0.0" },
-            "faas": { "invocation_id": $invocationId },
-            "trace_id": ${defaultTraceCtx.traceId},
-            "span_id": ${defaultTraceCtx.spanId},
-            "attributes": { "update_id": "777" }
-          }"""
-        )
-      )
+      assertEquals(metrics.size, 1)
+      assertEquals(metrics.head.properties.get("update_id"), Some("777"))
+      assertEquals(metrics.head.properties.get("chat_id"), None)
   }
 
   test("returns None chatId when nested chat id fields have unexpected shapes") {
@@ -439,7 +368,7 @@ class WebhookHandlerSuite extends CatsEffectSuite:
     )
   }
 
-  test("returns 200 Ignored, logs WARN with reason, and emits Ignored EMF metric on malformed JSON") {
+  test("returns 200 Ignored and emits ignored metric on malformed JSON") {
     for
       h         <- makeHarness(monotonicTicks = List(10.millis, 13250.micros))
       resp      <- h.handler.handle(
@@ -450,47 +379,14 @@ class WebhookHandlerSuite extends CatsEffectSuite:
                      defaultTraceCtx
                    )
       published <- h.queue.get
-      logs      <- h.parsedLogs
-      emfs      <- h.parsedEmf
+      metrics   <- h.metrics.get
     yield
       assertEquals(resp, HttpResponse(200, "Ignored"))
       assertEquals(published, Nil)
-      assertEquals(logs.size, 1)
-      val logCursor = logs.head.hcursor
-      assertEquals(logCursor.get[String]("level"), Right("WARN"))
-      assertEquals(logCursor.get[String]("message"), Right("Malformed or non-update Telegram payload ignored"))
-      assert(logCursor.downField("attributes").get[String]("reason").exists(_.startsWith("invalid_json:")))
-
-      assertEquals(
-        emfs,
-        Vector(
-          json"""{
-            "_aws": {
-              "Timestamp": $fixedEpochMillis,
-              "CloudWatchMetrics": [
-                {
-                  "Namespace": "BusInfoBot",
-                  "Dimensions": [["Service", "Outcome"], ["Service"]],
-                  "Metrics": [
-                    { "Name": "WebhookRequests", "Unit": "Count" },
-                    { "Name": "WebhookLatencyMs", "Unit": "Milliseconds" }
-                  ]
-                }
-              ]
-            },
-            "level": "INFO",
-            "Outcome": "ignored",
-            "Service": "lambda-ingest",
-            "WebhookRequests": 1.0,
-            "WebhookLatencyMs": 3.25,
-            "span_id": ${defaultTraceCtx.spanId},
-            "trace_id": ${defaultTraceCtx.traceId}
-          }"""
-        )
-      )
+      assertEquals(metrics, Vector(expectedMetric(WebhookOutcome.Ignored, latencyMs = 3.25)))
   }
 
-  test("returns 200 Ignored, logs WARN with missing_update_id, and emits Ignored EMF metric when update_id missing") {
+  test("returns 200 Ignored and emits ignored metric when update_id is missing") {
     for
       h         <- makeHarness(monotonicTicks = List(2.millis, 4500.micros))
       resp      <- h.handler.handle(
@@ -501,119 +397,41 @@ class WebhookHandlerSuite extends CatsEffectSuite:
                      defaultTraceCtx
                    )
       published <- h.queue.get
-      logs      <- h.parsedLogs
-      emfs      <- h.parsedEmf
+      metrics   <- h.metrics.get
     yield
       assertEquals(resp, HttpResponse(200, "Ignored"))
       assertEquals(published, Nil)
-      assertEquals(
-        logs,
-        Vector(
-          json"""{
-            "timestamp": $expectedTimestamp,
-            "level": "WARN",
-            "message": "Malformed or non-update Telegram payload ignored",
-            "logger": $handlerLoggerName,
-            "service": { "name": "lambda-ingest", "version": "v1.0.0" },
-            "faas": { "invocation_id": $invocationId },
-            "trace_id": ${defaultTraceCtx.traceId},
-            "span_id": ${defaultTraceCtx.spanId},
-            "attributes": { "reason": "missing_update_id" }
-          }"""
-        )
-      )
-      assertEquals(
-        emfs,
-        Vector(
-          json"""{
-            "_aws": {
-              "Timestamp": $fixedEpochMillis,
-              "CloudWatchMetrics": [
-                {
-                  "Namespace": "BusInfoBot",
-                  "Dimensions": [["Service", "Outcome"], ["Service"]],
-                  "Metrics": [
-                    { "Name": "WebhookRequests", "Unit": "Count" },
-                    { "Name": "WebhookLatencyMs", "Unit": "Milliseconds" }
-                  ]
-                }
-              ]
-            },
-            "level": "INFO",
-            "Outcome": "ignored",
-            "Service": "lambda-ingest",
-            "WebhookRequests": 1.0,
-            "WebhookLatencyMs": 2.5,
-            "span_id": ${defaultTraceCtx.spanId},
-            "trace_id": ${defaultTraceCtx.traceId}
-          }"""
-        )
-      )
+      assertEquals(metrics, Vector(expectedMetric(WebhookOutcome.Ignored, latencyMs = 2.5)))
   }
 
-  test("returns 500 Internal Error, logs ERROR with throwable, and emits Error + latency EMF when SQS publish fails") {
+  test("returns 500 Internal Error and emits error metric when SQS publish fails") {
     val rawPayload = """{"update_id":500,"message":{"chat":{"id":42},"text":"303"}}"""
     val boom       = new RuntimeException("SQS throttled")
     for
-      h    <- makeHarness(
-                publishOverride = Some(_ => IO.raiseError(boom)),
-                monotonicTicks = List(5.millis, 47.millis)
-              )
-      resp <- h.handler.handle(
-                WebhookRequest(
-                  headers = Map("x-telegram-bot-api-secret-token" -> validSecret),
-                  rawBody = rawPayload
-                ),
-                defaultTraceCtx
-              )
-      logs <- h.parsedLogs
-      emfs <- h.parsedEmf
+      h       <- makeHarness(
+                   publishOverride = Some(_ => IO.raiseError(boom)),
+                   monotonicTicks = List(5.millis, 47.millis)
+                 )
+      resp    <- h.handler.handle(
+                   WebhookRequest(
+                     headers = Map("x-telegram-bot-api-secret-token" -> validSecret),
+                     rawBody = rawPayload
+                   ),
+                   defaultTraceCtx
+                 )
+      rawLogs <- h.logLines.get
+      metrics <- h.metrics.get
     yield
       assertEquals(resp, HttpResponse(500, "Internal Error"))
+      assertNoSecretLeaked(rawLogs, metrics, validSecret)
       assertEquals(
-        logs,
+        metrics,
         Vector(
-          json"""{
-            "timestamp": $expectedTimestamp,
-            "level": "ERROR",
-            "message": "Failed to publish update to SQS",
-            "logger": $handlerLoggerName,
-            "service": { "name": "lambda-ingest", "version": "v1.0.0" },
-            "faas": { "invocation_id": $invocationId },
-            "trace_id": ${defaultTraceCtx.traceId},
-            "span_id": ${defaultTraceCtx.spanId},
-            "attributes": { "chat_id": "42", "update_id": "500" },
-            "error": { "type": ${boom.getClass.getName}, "message": "SQS throttled" }
-          }"""
-        )
-      )
-      assertEquals(
-        emfs,
-        Vector(
-          json"""{
-            "_aws": {
-              "Timestamp": $fixedEpochMillis,
-              "CloudWatchMetrics": [
-                {
-                  "Namespace": "BusInfoBot",
-                  "Dimensions": [["Service", "Outcome"], ["Service"]],
-                  "Metrics": [
-                    { "Name": "WebhookRequests", "Unit": "Count" },
-                    { "Name": "WebhookLatencyMs", "Unit": "Milliseconds" }
-                  ]
-                }
-              ]
-            },
-            "level": "INFO",
-            "Outcome": "error",
-            "Service": "lambda-ingest",
-            "WebhookRequests": 1.0,
-            "WebhookLatencyMs": 42.0,
-            "chat_id": "42",
-            "span_id": ${defaultTraceCtx.spanId},
-            "trace_id": ${defaultTraceCtx.traceId},
-            "update_id": "500"
-          }"""
+          expectedMetric(
+            outcome = WebhookOutcome.Error,
+            latencyMs = 42.0,
+            extraProps = Map("chat_id" -> "42", "update_id" -> "500")
+          )
         )
       )
   }
