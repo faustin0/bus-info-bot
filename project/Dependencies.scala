@@ -14,7 +14,7 @@ object Dependencies {
   val log4j2Version              = "2.26.1"
   val scalatestVersion           = "3.2.20"
   val catsEffectTestingVersion   = "1.8.0"
-  val mockServerVersion          = "5.15.0"
+  val mockServerVersion          = "9.4.1"
   val munitCatsEffectVersion     = "2.2.1"
 
   lazy val pollingBotDependencies = Seq(
