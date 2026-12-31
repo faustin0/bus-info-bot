@@ -2,18 +2,20 @@ package dev.faustin0.bus.bot.observability
 
 import cats.Order
 
-enum LogLevel(val priority: Int, val wireName: String):
-  case Trace extends LogLevel(0, "TRACE")
-  case Debug extends LogLevel(1, "DEBUG")
-  case Info  extends LogLevel(2, "INFO")
-  case Warn  extends LogLevel(3, "WARN")
-  case Error extends LogLevel(4, "ERROR")
-  case Off   extends LogLevel(5, "OFF")
+enum LogLevel(val wireName: String):
+  case Trace extends LogLevel("TRACE")
+  case Debug extends LogLevel("DEBUG")
+  case Info  extends LogLevel("INFO")
+  case Warn  extends LogLevel("WARN")
+  case Error extends LogLevel("ERROR")
+  case Off   extends LogLevel("OFF")
 
 object LogLevel:
 
-  given Order[LogLevel] = Order.by(_.priority)
+  given Order[LogLevel] = Order.by(_.ordinal)
 
+  // log4cats has no dedicated `fatal` method; `AWS_LAMBDA_LOG_LEVEL=FATAL` maps to `Error` so fatal-tier
+  // setups remain valid in Scala while Lambda's host JSON filter enforces the stricter FATAL threshold.
   def fromString(raw: String): Option[LogLevel] = raw.trim.toUpperCase match
     case "TRACE"            => Some(Trace)
     case "DEBUG"            => Some(Debug)

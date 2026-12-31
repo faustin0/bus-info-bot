@@ -1,5 +1,9 @@
 package dev.faustin0.bus.bot.observability
 
+import java.util.concurrent.TimeUnit
+
+import scala.concurrent.duration.FiniteDuration
+
 import cats.Applicative
 import cats.data.NonEmptyList
 
@@ -7,7 +11,15 @@ enum EmfUnit(val wireName: String):
   case Count        extends EmfUnit("Count")
   case Milliseconds extends EmfUnit("Milliseconds")
 
-final case class MetricDatum(name: String, value: Double, unit: EmfUnit)
+final case class MetricDatum private (name: String, value: Double, unit: EmfUnit)
+
+object MetricDatum:
+
+  def count(name: String, value: Long = 1L): MetricDatum =
+    new MetricDatum(name, value.toDouble, EmfUnit.Count)
+
+  def milliseconds(name: String, duration: FiniteDuration): MetricDatum =
+    new MetricDatum(name, duration.toUnit(TimeUnit.MILLISECONDS), EmfUnit.Milliseconds)
 
 final case class EmfMetric(
   namespace: String,

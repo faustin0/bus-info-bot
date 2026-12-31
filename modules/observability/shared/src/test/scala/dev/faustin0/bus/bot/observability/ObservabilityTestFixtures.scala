@@ -28,6 +28,12 @@ object ObservabilityTestFixtures:
       override def monotonic: IO[FiniteDuration] = IO.pure(monotonicValue)
       override def realTime: IO[FiniteDuration]  = IO.pure(realTimeValue)
 
+  def failingClock: Clock[IO] =
+    new Clock[IO]:
+      override def applicative: Applicative[IO]  = Applicative[IO]
+      override def monotonic: IO[FiniteDuration] = IO.raiseError(new AssertionError("monotonic must not be called"))
+      override def realTime: IO[FiniteDuration]  = IO.raiseError(new AssertionError("realTime must not be called"))
+
   def tickingClock(realTimeValue: FiniteDuration, monotonicTicks: List[FiniteDuration]): IO[Clock[IO]] =
     Ref.of[IO, List[FiniteDuration]](monotonicTicks).map { ref =>
       new Clock[IO]:

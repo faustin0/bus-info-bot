@@ -3,6 +3,16 @@ package dev.faustin0.bus.bot.ingest
 import io.circe.{ Decoder, Encoder, Json }
 import io.circe.derivation.{ Configuration, ConfiguredDecoder }
 
+opaque type WebhookSecret = String
+
+object WebhookSecret:
+
+  def from(raw: String): Option[WebhookSecret] =
+    val trimmed = raw.trim
+    Option.when(trimmed.nonEmpty)(trimmed)
+
+  extension (secret: WebhookSecret) def value: String = secret
+
 final case class SqsMessage(
   body: String,
   groupId: String,
@@ -54,10 +64,9 @@ final case class TelegramMeta(
 )
 
 enum SecretVerificationError:
-  case EmptyExpectedSecret
   case MissingHeader
   case TokenMismatch(providedLength: Int, expectedLength: Int)
 
 enum ParseError:
-  case InvalidJson(message: String)
+  case InvalidJson
   case MissingUpdateId

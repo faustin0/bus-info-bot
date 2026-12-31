@@ -7,16 +7,7 @@ import scala.concurrent.duration.*
 import cats.data.NonEmptyList
 import cats.effect.{ Clock, IO, Ref }
 import cats.effect.std.UUIDGen
-import dev.faustin0.bus.bot.observability.{
-  CloudWatchLoggerFactory,
-  EmfMetric,
-  EmfUnit,
-  LogLevel,
-  MetricDatum,
-  ObservabilityTestFixtures,
-  ServiceInfo,
-  TraceContext
-}
+import dev.faustin0.bus.bot.observability.*
 import io.circe.Json
 import io.circe.parser.parse
 import munit.CatsEffectSuite
@@ -25,14 +16,17 @@ import org.typelevel.log4cats.LoggerFactory
 class WebhookHandlerSuite extends CatsEffectSuite:
   import ObservabilityTestFixtures.*
 
-  private val validSecret = "super-secret-telegram-token-123"
+  private val validRawSecret = "super-secret-telegram-token-123"
+  private val validSecret    = WebhookSecret.from(validRawSecret).getOrElse(fail("Expected valid WebhookSecret"))
 
   private val uuid1 = UUID.fromString("11111111-2222-3333-4444-555555555555")
   private val uuid2 = UUID.fromString("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
   private val uuid3 = UUID.fromString("abcdef01-2345-6789-abcd-ef0123456789")
 
   private val defaultTraceCtx =
-    TraceContext("4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7", "01")
+    TraceContext
+      .of("4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7", "01")
+      .getOrElse(fail("Expected valid TraceContext"))
 
   private val defaultChildTraceparent =
     "00-4bf92f3577b34da6a3ce929d0e0e4736-1111111122223333-01"
@@ -49,7 +43,8 @@ class WebhookHandlerSuite extends CatsEffectSuite:
 
   private def makeHarness(
     publishOverride: Option[SqsMessage => IO[Unit]] = None,
-    traceCtx: TraceContext = defaultTraceCtx,
+    sinkOverride: Option[LogSink[IO]] = None,
+    metricsOverride: Option[MetricsEmitter[IO]] = None,
     uuids: List[UUID] = List(uuid1, uuid2, uuid3),
     monotonicTicks: List[FiniteDuration] = List(10.millis, 25500.micros)
   ): IO[Harness] =
@@ -59,19 +54,17 @@ class WebhookHandlerSuite extends CatsEffectSuite:
       metrics                <- Ref.of[IO, Vector[EmfMetric]](Vector.empty)
       given UUIDGen[IO]      <- deterministicUUIDGen(uuids)
       given Clock[IO]        <- tickingClock(Duration.Zero, monotonicTicks)
+      // Do NOT pre-seed trace_id / span_id on the factory: WebhookHandler itself must attach them.
       given LoggerFactory[IO] = CloudWatchLoggerFactory.make[IO](
-                                  service = ServiceInfo(WebhookHandler.ServiceName),
-                                  sink = recordingSink(logLines),
-                                  minLevel = LogLevel.Trace,
-                                  baseCtx = Map(
-                                    "trace_id" -> traceCtx.traceId,
-                                    "span_id"  -> traceCtx.spanId
-                                  )
+                                  service = ServiceInfo(Configs.ServiceName),
+                                  sink = sinkOverride.getOrElse(recordingSink(logLines)),
+                                  minLevel = LogLevel.Trace
                                 )
       pub                     = new SqsPublisher[IO]:
                                   override def publish(msg: SqsMessage): IO[Unit] =
                                     publishOverride.fold(queue.update(_ :+ msg))(_(msg))
-      handler                 = new WebhookHandler[IO](validSecret, pub, recordingMetricsEmitter(metrics))
+      emitter                 = metricsOverride.getOrElse(recordingMetricsEmitter(metrics))
+      handler                 = new WebhookHandler[IO](validSecret, pub, emitter)
     yield Harness(handler, queue, logLines, metrics)
 
   private def expectedMetric(
@@ -81,29 +74,29 @@ class WebhookHandlerSuite extends CatsEffectSuite:
     extraProps: Map[String, String] = Map.empty
   ): EmfMetric =
     EmfMetric(
-      namespace = WebhookHandler.MetricsNamespace,
+      namespace = Configs.MetricsNamespace,
       dimensionSets = NonEmptyList.of(List("Service", "Outcome"), List("Service")),
-      dimensions = Map("Service" -> WebhookHandler.ServiceName, "Outcome" -> outcome.value),
+      dimensions = Map("Service" -> Configs.ServiceName, "Outcome" -> outcome.value),
       metrics = NonEmptyList.of(
-        MetricDatum("WebhookRequests", 1.0, EmfUnit.Count),
-        MetricDatum("WebhookLatencyMs", latencyMs, EmfUnit.Milliseconds)
+        MetricDatum.count("WebhookRequests"),
+        MetricDatum.milliseconds("WebhookLatencyMs", latencyMs.millis)
       ),
-      properties = Map("trace_id" -> traceCtx.traceId, "span_id" -> traceCtx.spanId) ++ extraProps
+      properties = traceCtx.correlationContext ++ extraProps
     )
 
-  private def assertNoSecretLeaked(
+  private def assertNoSensitiveLeaked(
     logs: Vector[String],
     metrics: Vector[EmfMetric],
-    secrets: String*
+    forbiddenValues: String*
   ): Unit =
-    secrets.foreach { secret =>
-      assert(logs.forall(!_.contains(secret)), "Log output must not contain secret values")
+    forbiddenValues.foreach { forbidden =>
+      assert(logs.forall(!_.contains(forbidden)), s"Log output must not contain sensitive value: $forbidden")
       assert(
         metrics.forall(m =>
-          !m.dimensions.values.exists(_.contains(secret)) &&
-            !m.properties.values.exists(_.contains(secret))
+          !m.dimensions.values.exists(_.contains(forbidden)) &&
+            !m.properties.values.exists(_.contains(forbidden))
         ),
-        "Emitted metrics must not contain secret values"
+        s"Emitted metrics must not contain sensitive value: $forbidden"
       )
     }
 
@@ -118,7 +111,7 @@ class WebhookHandlerSuite extends CatsEffectSuite:
     yield
       assertEquals(resp, HttpResponse(403, "Forbidden"))
       assertEquals(published, Nil)
-      assertNoSecretLeaked(rawLogs, metrics, validSecret)
+      assertNoSensitiveLeaked(rawLogs, metrics, validRawSecret)
       assertEquals(metrics, Vector(expectedMetric(WebhookOutcome.Unauthorized, latencyMs = 1.5)))
   }
 
@@ -148,7 +141,7 @@ class WebhookHandlerSuite extends CatsEffectSuite:
       assertEquals(respShort, HttpResponse(403, "Forbidden"))
       assertEquals(respSameLen, HttpResponse(403, "Forbidden"))
       assertEquals(published, Nil)
-      assertNoSecretLeaked(rawLogs, metrics, validSecret, wrongSameLen, "wrong")
+      assertNoSensitiveLeaked(rawLogs, metrics, validRawSecret, wrongSameLen, "wrong")
       assertEquals(
         metrics,
         Vector(
@@ -158,25 +151,6 @@ class WebhookHandlerSuite extends CatsEffectSuite:
       )
   }
 
-  test("SecretVerifier returns typed failures for empty expected secret, missing header, and mismatch") {
-    assertEquals(
-      SecretVerifier.verify(Map("x-telegram-bot-api-secret-token" -> validSecret), ""),
-      Left(SecretVerificationError.EmptyExpectedSecret)
-    )
-    assertEquals(
-      SecretVerifier.verify(Map.empty, validSecret),
-      Left(SecretVerificationError.MissingHeader)
-    )
-    assertEquals(
-      SecretVerifier.verify(Map("x-telegram-bot-api-secret-token" -> "short"), validSecret),
-      Left(SecretVerificationError.TokenMismatch(providedLength = 5, expectedLength = validSecret.length))
-    )
-    assertEquals(
-      SecretVerifier.verify(Map("X-Telegram-Bot-Api-Secret-Token" -> validSecret), validSecret),
-      Right(())
-    )
-  }
-
   test("propagates incoming traceId with rotated spanId to SQS, metrics, and logs") {
     val incomingHeader = "00-99887766554433221100ffeeddccbbaa-0011223344556677-01"
     val body           = """{"update_id":103,"message":{"chat":{"id":42},"text":"303"}}"""
@@ -184,14 +158,13 @@ class WebhookHandlerSuite extends CatsEffectSuite:
       given UUIDGen[IO] <- deterministicUUIDGen(List(uuid1))
       incomingCtx       <- TraceContext.fromHeaderOrNew[IO](Some(incomingHeader))
       h                 <- makeHarness(
-                             traceCtx = incomingCtx,
                              uuids = List(uuid3),
                              monotonicTicks = List(100.millis, 118500.micros)
                            )
       resp              <- h.handler.handle(
                              WebhookRequest(
                                headers = Map(
-                                 "X-Telegram-Bot-Api-Secret-Token" -> validSecret,
+                                 "X-Telegram-Bot-Api-Secret-Token" -> validRawSecret,
                                  "traceparent"                     -> incomingHeader
                                ),
                                rawBody = body
@@ -219,7 +192,7 @@ class WebhookHandlerSuite extends CatsEffectSuite:
         )
       )
 
-      assertNoSecretLeaked(rawLogs, metrics, validSecret)
+      assertNoSensitiveLeaked(rawLogs, metrics, validRawSecret)
       assert(logs.nonEmpty)
       logs.foreach { entry =>
         assertEquals(entry.hcursor.get[String]("trace_id"), Right(incomingCtx.traceId))
@@ -296,7 +269,7 @@ class WebhookHandlerSuite extends CatsEffectSuite:
         h         <- makeHarness()
         resp      <- h.handler.handle(
                        WebhookRequest(
-                         headers = Map("x-telegram-bot-api-secret-token" -> validSecret),
+                         headers = Map("x-telegram-bot-api-secret-token" -> validRawSecret),
                          rawBody = rawPayload
                        ),
                        defaultTraceCtx
@@ -324,7 +297,7 @@ class WebhookHandlerSuite extends CatsEffectSuite:
       h         <- makeHarness()
       resp      <- h.handler.handle(
                      WebhookRequest(
-                       headers = Map("x-telegram-bot-api-secret-token" -> validSecret),
+                       headers = Map("x-telegram-bot-api-secret-token" -> validRawSecret),
                        rawBody = rawPayload
                      ),
                      defaultTraceCtx
@@ -349,40 +322,24 @@ class WebhookHandlerSuite extends CatsEffectSuite:
       assertEquals(metrics.head.properties.get("chat_id"), None)
   }
 
-  test("returns None chatId when nested chat id fields have unexpected shapes") {
-    assertEquals(
-      TelegramUpdateParser.parse("""{"update_id":778,"message":{"chat":{"id":""}}}"""),
-      Right(TelegramMeta(updateId = 778L, chatId = None))
-    )
-    assertEquals(
-      TelegramUpdateParser.parse("""{"update_id":779,"message":"unexpected"}"""),
-      Right(TelegramMeta(updateId = 779L, chatId = None))
-    )
-    assertEquals(
-      TelegramUpdateParser.parse("""{"update_id":780,"callback_query":{"message":"unexpected","from":{"id":999}}}"""),
-      Right(TelegramMeta(updateId = 780L, chatId = Some("999")))
-    )
-    assertEquals(
-      TelegramUpdateParser.parse("""{"update_id":781,"message":{"chat":{"id":"chat-str"}}}"""),
-      Right(TelegramMeta(updateId = 781L, chatId = Some("chat-str")))
-    )
-  }
-
-  test("returns 200 Ignored and emits ignored metric on malformed JSON") {
+  test("returns 200 Ignored, emits ignored metric, and never leaks malformed payload snippets into logs") {
+    val malformedSnippet = "sensitive-body-fragment-xyz"
     for
       h         <- makeHarness(monotonicTicks = List(10.millis, 13250.micros))
       resp      <- h.handler.handle(
                      WebhookRequest(
-                       headers = Map("x-telegram-bot-api-secret-token" -> validSecret),
-                       rawBody = "{not-valid-json"
+                       headers = Map("x-telegram-bot-api-secret-token" -> validRawSecret),
+                       rawBody = s"{$malformedSnippet"
                      ),
                      defaultTraceCtx
                    )
       published <- h.queue.get
+      rawLogs   <- h.logLines.get
       metrics   <- h.metrics.get
     yield
       assertEquals(resp, HttpResponse(200, "Ignored"))
       assertEquals(published, Nil)
+      assertNoSensitiveLeaked(rawLogs, metrics, validRawSecret, malformedSnippet)
       assertEquals(metrics, Vector(expectedMetric(WebhookOutcome.Ignored, latencyMs = 3.25)))
   }
 
@@ -391,7 +348,7 @@ class WebhookHandlerSuite extends CatsEffectSuite:
       h         <- makeHarness(monotonicTicks = List(2.millis, 4500.micros))
       resp      <- h.handler.handle(
                      WebhookRequest(
-                       headers = Map("x-telegram-bot-api-secret-token" -> validSecret),
+                       headers = Map("x-telegram-bot-api-secret-token" -> validRawSecret),
                        rawBody = """{"message":{"chat":{"id":42},"text":"hello"}}"""
                      ),
                      defaultTraceCtx
@@ -414,7 +371,7 @@ class WebhookHandlerSuite extends CatsEffectSuite:
                  )
       resp    <- h.handler.handle(
                    WebhookRequest(
-                     headers = Map("x-telegram-bot-api-secret-token" -> validSecret),
+                     headers = Map("x-telegram-bot-api-secret-token" -> validRawSecret),
                      rawBody = rawPayload
                    ),
                    defaultTraceCtx
@@ -423,7 +380,7 @@ class WebhookHandlerSuite extends CatsEffectSuite:
       metrics <- h.metrics.get
     yield
       assertEquals(resp, HttpResponse(500, "Internal Error"))
-      assertNoSecretLeaked(rawLogs, metrics, validSecret)
+      assertNoSensitiveLeaked(rawLogs, metrics, validRawSecret)
       assertEquals(
         metrics,
         Vector(

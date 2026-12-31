@@ -20,8 +20,8 @@ class CloudWatchEmfEmitterSuite extends CatsEffectSuite:
       dimensionSets = NonEmptyList.of(List("Service", "Outcome"), List("Service")),
       dimensions = Map("Service" -> "lambda-ingest", "Outcome" -> "accepted"),
       metrics = NonEmptyList.of(
-        MetricDatum("WebhookRequests", 1.0, EmfUnit.Count),
-        MetricDatum("SqsPublishLatencyMs", 14.5, EmfUnit.Milliseconds)
+        MetricDatum.count("WebhookRequests"),
+        MetricDatum.milliseconds("SqsPublishLatencyMs", 14.5.millis)
       ),
       properties = Map(
         "trace_id"  -> "4bf92f3577b34da6a3ce929d0e0e4736",
@@ -94,7 +94,7 @@ class CloudWatchEmfEmitterSuite extends CatsEffectSuite:
       namespace = "BusInfoBot",
       dimensionSets = NonEmptyList.of(List("Service")),
       dimensions = Map("Service" -> "lambda-ingest"),
-      metrics = NonEmptyList.of(MetricDatum("WebhookRequests", 1.0, EmfUnit.Count)),
+      metrics = NonEmptyList.of(MetricDatum.count("WebhookRequests")),
       properties = Map(
         "_aws"            -> "bad",
         "level"           -> "ERROR",
@@ -110,10 +110,47 @@ class CloudWatchEmfEmitterSuite extends CatsEffectSuite:
       _      <- emitter.emit(metric)
       out    <- lines.get
     yield
-      val cursor = parse(out.head).toOption.get.hcursor
+      val cursor = parse(out.head).fold(err => fail(err.toString), identity).hcursor
       assertEquals(cursor.get[String]("level"), Right("INFO"))
       assertEquals(cursor.get[String]("Service"), Right("lambda-ingest"))
       assertEquals(cursor.get[Double]("WebhookRequests"), Right(1.0))
       assertEquals(cursor.get[String]("safe_prop"), Right("ok"))
       assertEquals(cursor.downField("_aws").get[Long]("Timestamp"), Right(fixedEpochMillis))
+  }
+
+  test(
+    "emitter sanitizes undefined dimension references, duplicate/colliding metrics, and blank entries without failing"
+  ) {
+    val metric = EmfMetric(
+      namespace = "BusInfoBot",
+      dimensionSets = NonEmptyList.of(List("Service", "MissingDim", "Service")),
+      dimensions = Map("Service" -> "lambda-ingest", "BlankVal" -> "   ", "_aws" -> "ignored"),
+      metrics = NonEmptyList.of(
+        MetricDatum.count("WebhookRequests", 1L),
+        MetricDatum.count("WebhookRequests", 99L),
+        MetricDatum.count("Service", 5L),
+        MetricDatum.count("   ", 2L)
+      )
+    )
+
+    for
+      lines  <- Ref.of[IO, Vector[String]](Vector.empty)
+      emitter = CloudWatchEmfEmitter.make[IO](recordingSink(lines))
+      _      <- emitter.emit(metric)
+      _      <- emitter.emit(metric.copy(namespace = "   "))
+      out    <- lines.get
+    yield
+      assertEquals(out.size, 2)
+      val cursor = parse(out(0)).fold(err => fail(err.toString), identity).hcursor
+      assertEquals(cursor.get[Double]("WebhookRequests"), Right(1.0))
+      assertEquals(cursor.get[String]("Service"), Right("lambda-ingest"))
+      assertEquals(
+        cursor.downField("_aws").downField("CloudWatchMetrics").downArray.get[List[List[String]]]("Dimensions"),
+        Right(List(List("Service")))
+      )
+      assert(out(1).contains("Invalid EMF metric dropped"), s"Expected diagnostic output, got: ${out(1)}")
+  }
+
+  test("MetricDatum prevents raw non-finite Double construction at compile time") {
+    assert(compileErrors("""MetricDatum("Requests", Double.NaN, EmfUnit.Count)""").nonEmpty)
   }

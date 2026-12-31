@@ -16,19 +16,22 @@ import org.typelevel.log4cats.LoggerFactory
 class LambdaEventCodecSuite extends CatsEffectSuite:
   import ObservabilityTestFixtures.*
 
-  private val validSecret = "secret-token-edge"
-  private val childUuid   = UUID.fromString("abcdef01-2345-6789-abcd-ef0123456789")
+  private val validRawSecret = "secret-token-edge"
+  private val validSecret    = WebhookSecret.from(validRawSecret).getOrElse(fail("Expected valid WebhookSecret"))
+  private val childUuid      = UUID.fromString("abcdef01-2345-6789-abcd-ef0123456789")
 
   private given Clock[IO] = fixedClock(1000.millis)
 
   test("decodes Lambda URL event with Circe and base64-encoded UTF-8 body when isBase64Encoded is true") {
     val originalJson = """{"update_id":901,"message":{"chat":{"id":555},"text":"Stazione Centrale 🚌 città"}}"""
     val encodedBody  = NodeBuffer.from(originalJson, "utf8").toString("base64")
-    val traceCtx     = TraceContext("4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7", "01")
+    val traceCtx     = TraceContext
+      .of("4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7", "01")
+      .getOrElse(fail("Expected valid TraceContext"))
 
     val eventJson =
       json"""{
-        "headers": { "X-Telegram-Bot-Api-Secret-Token": $validSecret },
+        "headers": { "X-Telegram-Bot-Api-Secret-Token": $validRawSecret },
         "body": $encodedBody,
         "isBase64Encoded": true
       }""".noSpaces
@@ -63,7 +66,7 @@ class LambdaEventCodecSuite extends CatsEffectSuite:
     val rawJson   = """{"update_id":902,"message":{"chat":{"id":12},"text":"303"}}"""
     val eventJson =
       json"""{
-        "headers": { "x-telegram-bot-api-secret-token": $validSecret },
+        "headers": { "x-telegram-bot-api-secret-token": $validRawSecret },
         "body": $rawJson,
         "isBase64Encoded": false
       }""".noSpaces
@@ -71,7 +74,7 @@ class LambdaEventCodecSuite extends CatsEffectSuite:
     val result = LambdaEventCodec.decodeRequest(eventJson, Base64Decoder.decodeUtf8)
     assertEquals(
       result,
-      Right(WebhookRequest(headers = Map("x-telegram-bot-api-secret-token" -> validSecret), rawBody = rawJson))
+      Right(WebhookRequest(headers = Map("x-telegram-bot-api-secret-token" -> validRawSecret), rawBody = rawJson))
     )
   }
 
