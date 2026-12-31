@@ -4,8 +4,8 @@ Guidelines for coding agents working in `bus-info-bot`.
 
 ## Repository Layout
 
-- `modules/observability`: Shared Scala 3.3 LTS cross-platform (`JSPlatform` + `JVMPlatform`) observability module (`log4cats-core` `SelfAwareStructuredLogger`/`LoggerFactory`, W3C `traceparent` `TraceContext`, CloudWatch EMF `MetricsEmitter`). Compiled with `TpolecatPlugin` in `CiMode`.
-- `modules/lambda-ingest`: Scala 3.3 LTS + Scala.js serverless webhook ingestion Lambda (Cats Effect 3, Circe, MUnit), depending on `observability.js`. Compiled with `TpolecatPlugin` in `CiMode` (strict warnings treated as errors).
+- `modules/observability`: Shared Scala 3 cross-platform (`JSPlatform` + `JVMPlatform`) observability module (`log4cats-core` `SelfAwareStructuredLogger`/`LoggerFactory`, `CorrelationKeys`, W3C `traceparent` `TraceContext`, CloudWatch EMF `MetricsEmitter`). Compiled with `TpolecatPlugin` in `CiMode`.
+- `modules/lambda-ingest`: Scala 3 + Scala.js serverless webhook ingestion Lambda (Cats Effect 3, Circe, MUnit), depending on `observability.js`. Compiled with `TpolecatPlugin` in `CiMode` (strict warnings treated as errors).
 - `serverless` (sbt aggregator): Aggregates all serverless modules (`observabilityJS`, `observabilityJVM`, `lambda-ingest`).
 - `modules/polling-bot`: Legacy Telegram bot on Scala 2.13 (JVM, Cats Effect 3, http4s, fs2, Canoe, Circe, ScalaTest).
 - `infra/`: Terraform stack for the serverless ingest resources.
@@ -33,8 +33,8 @@ Always prefer high-level, idiomatic functional programming and built-in library 
 
 - Use `modules/observability` in serverless modules:
   - Application services must depend only on Typelevel `log4cats-core` (`LoggerFactory[F]` / `SelfAwareStructuredLogger[F]`), never custom logger interfaces, `Console[F]`, or `console.log`.
-  - Structured JSON logs follow AWS Lambda JSON logging + OpenTelemetry semantic fields (`timestamp`, `level`, `message`, `logger`, `service.{name,version}`, `faas.invocation_id`, `trace_id`, `span_id`, `attributes`, `error.{type,message}`), written via `PlatformLogSink.stdout` (`process.stdout.write` on JS) with Scala-side `LogLevel` short-circuit filtering aligned with `AWS_LAMBDA_LOG_LEVEL`.
-  - Propagate W3C `traceparent` via `TraceContext` (`UUIDGen[F]`) across HTTP/SQS boundaries, and emit custom metrics via CloudWatch EMF (`MetricsEmitter[F]` / `CloudWatchEmfEmitter`) keeping high-cardinality fields (`trace_id`, `span_id`, `update_id`, `chat_id`) strictly in `properties`, never in `dimensions`.
+  - Structured JSON logs follow AWS Lambda JSON logging + OpenTelemetry semantic fields (`timestamp`, `level`, `message`, `logger`, `service.{name,version}`, `faas.invocation_id`, `trace_id`, `span_id`, `attributes`, `error.{type,message,stack_trace,cause}`), written via `PlatformLogSink.stdout` (`process.stdout.write` on JS) with Scala-side `LogLevel` short-circuit filtering aligned with `AWS_LAMBDA_LOG_LEVEL`. Attach correlation fields (`CorrelationKeys` / `TraceContext#correlationContext`) via `log4cats` `addContext`.
+  - Propagate W3C `traceparent` via `TraceContext` (`UUIDGen[F]`) across HTTP/SQS boundaries, and emit custom metrics via CloudWatch EMF (`MetricsEmitter[F]` / `CloudWatchEmfEmitter`) using total, type-safe `MetricDatum` constructors (`count`, `milliseconds`), keeping high-cardinality fields (`trace_id`, `span_id`, `update_id`, `chat_id`) strictly in `properties`, never in `dimensions`. Note that Lambda JSON `application_log_level` must remain `<= INFO` (`TRACE`, `DEBUG`, or `INFO`), since Lambda host filtering drops `INFO`-leveled EMF stdout lines when configured to `WARN` or higher.
 
 ## Domain Modeling & Boundaries
 

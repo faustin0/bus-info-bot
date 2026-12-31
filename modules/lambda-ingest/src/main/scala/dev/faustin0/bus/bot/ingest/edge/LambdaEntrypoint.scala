@@ -1,62 +1,65 @@
 package dev.faustin0.bus.bot.ingest.edge
 
+import cats.data.NonEmptyList
+import cats.effect.std.Env
+import cats.effect.unsafe.implicits.global
+import cats.effect.{ Clock, IO, Ref }
+import cats.syntax.all.*
+import dev.faustin0.bus.bot.ingest.*
+import dev.faustin0.bus.bot.observability.*
+import org.typelevel.log4cats.LoggerFactory
+
+import scala.concurrent.duration.FiniteDuration
 import scala.scalajs.js
 import scala.scalajs.js.annotation.JSExportTopLevel
 
-import cats.effect.{ IO, Ref }
-import cats.effect.std.Env
-import cats.effect.unsafe.implicits.global
-import cats.syntax.all.*
-import dev.faustin0.bus.bot.ingest.{ LambdaEventCodec, SqsPublisher, WebhookHandler }
-import dev.faustin0.bus.bot.observability.{
-  CloudWatchEmfEmitter,
-  CloudWatchLoggerFactory,
-  LogLevel,
-  LogSink,
-  MetricsEmitter,
-  PlatformLogSink,
-  ServiceInfo,
-  TraceContext
-}
-import org.typelevel.log4cats.LoggerFactory
-
 object LambdaEntrypoint:
 
-  final private case class RuntimeConfig(
-    secretToken: String,
+  final private case class RuntimeComponents(
+    secretToken: WebhookSecret,
     publisher: SqsPublisher[IO],
-    serviceInfo: ServiceInfo,
-    minLevel: LogLevel
+    loggerFactory: LoggerFactory[IO]
   )
 
-  private lazy val sqsClient: SQSClient                   = new SQSClient()
-  private val logSink: LogSink[IO]                        = PlatformLogSink.stdout[IO]
-  private val metricsEmitter: MetricsEmitter[IO]          = CloudWatchEmfEmitter.make[IO](logSink)
-  private val configCache: Ref[IO, Option[RuntimeConfig]] = Ref.unsafe(None)
+  private lazy val sqsClient: SQSClient          = new SQSClient()
+  private val logSink: LogSink[IO]               = PlatformLogSink.stdout[IO]
+  private val metricsEmitter: MetricsEmitter[IO] = CloudWatchEmfEmitter.make[IO](logSink)
 
-  private def loadConfig: IO[RuntimeConfig] =
-    configCache.get.flatMap {
+  private val bootstrapLoggerFactory: LoggerFactory[IO] =
+    CloudWatchLoggerFactory.make[IO](ServiceInfo(Configs.ServiceName), logSink, LogLevel.Error)
+
+  private val componentsCache: Ref[IO, Option[RuntimeComponents]] = Ref.unsafe(None)
+
+  private def loadComponents: IO[RuntimeComponents] =
+    componentsCache.get.flatMap {
       case Some(existing) => IO.pure(existing)
       case None           =>
         (
           requireEnv("SQS_QUEUE_URL"),
-          requireEnv("TELEGRAM_WEBHOOK_SECRET_TOKEN"),
+          requireSecret("TELEGRAM_WEBHOOK_SECRET_TOKEN"),
           Env[IO].get("AWS_LAMBDA_LOG_LEVEL"),
           Env[IO].get("APP_VERSION")
         ).mapN { (queueUrl, secretToken, rawLogLevel, rawVersion) =>
-          RuntimeConfig(
+          val serviceInfo = ServiceInfo(Configs.ServiceName, rawVersion)
+          val minLevel    = LogLevel.fromEnv(rawLogLevel, default = LogLevel.Info)
+          RuntimeComponents(
             secretToken = secretToken,
             publisher = SqsPublisherLive.live(sqsClient, queueUrl),
-            serviceInfo = ServiceInfo(WebhookHandler.ServiceName, rawVersion.map(_.trim).filter(_.nonEmpty)),
-            minLevel = LogLevel.fromEnv(rawLogLevel, default = LogLevel.Info)
+            loggerFactory = CloudWatchLoggerFactory.make[IO](serviceInfo, logSink, minLevel)
           )
-        }.flatTap(cfg => configCache.set(Some(cfg)))
+        }.flatTap(components => componentsCache.set(Some(components)))
     }
 
   private def requireEnv(name: String): IO[String] =
     Env[IO]
       .get(name)
       .map(_.map(_.trim).filter(_.nonEmpty))
+      .flatMap(IO.fromOption(_)(new IllegalStateException(s"Missing required environment variable: $name")))
+
+  private def requireSecret(name: String): IO[WebhookSecret] =
+    Env[IO]
+      .get(name)
+      .map(_.flatMap(WebhookSecret.from))
       .flatMap(IO.fromOption(_)(new IllegalStateException(s"Missing required environment variable: $name")))
 
   private def extractRequestId(context: js.Dynamic): Option[String] =
@@ -70,20 +73,44 @@ object LambdaEntrypoint:
   private def extractTraceparent(headers: Map[String, String]): Option[String] =
     headers.collectFirst { case (k, v) if k.equalsIgnoreCase("traceparent") => v }
 
-  private def program(event: js.Dynamic, context: js.Dynamic): IO[js.Object] =
+  private def runInvocation(event: js.Dynamic, invocationCtx: Map[String, String]): IO[js.Object] =
     for
-      cfg       <- loadConfig
-      eventJson <- IO(js.JSON.stringify(event))
-      request   <- IO.fromEither(LambdaEventCodec.decodeRequest(eventJson, Base64Decoder.decodeUtf8))
-      traceCtx  <- TraceContext.fromHeaderOrNew[IO](extractTraceparent(request.headers))
-      baseCtx    = Map("trace_id" -> traceCtx.traceId, "span_id" -> traceCtx.spanId) ++
-                     extractRequestId(context).map("invocation_id" -> _)
-      response  <- {
-        given LoggerFactory[IO] =
-          CloudWatchLoggerFactory.make[IO](cfg.serviceInfo, logSink, cfg.minLevel, baseCtx)
-        new WebhookHandler[IO](cfg.secretToken, cfg.publisher, metricsEmitter).handle(request, traceCtx)
-      }
+      components             <- loadComponents
+      given LoggerFactory[IO] = components.loggerFactory.addContext(invocationCtx)
+      eventJson              <- IO(js.JSON.stringify(event))
+      request                <- IO.fromEither(LambdaEventCodec.decodeRequest(eventJson, Base64Decoder.decodeUtf8))
+      traceCtx               <- TraceContext.fromHeaderOrNew[IO](extractTraceparent(request.headers))
+      response               <- new WebhookHandler[IO](components.secretToken, components.publisher, metricsEmitter)
+                                  .handle(request, traceCtx)
     yield js.JSON.parse(LambdaEventCodec.encodeResponse(response)).asInstanceOf[js.Object]
+
+  private def recordUnhandledFailure(
+    invocationCtx: Map[String, String],
+    elapsed: FiniteDuration,
+    err: Throwable
+  ): IO[Unit] =
+    val fallbackLogger = bootstrapLoggerFactory.addContext(invocationCtx).getLogger
+    fallbackLogger.error(err)("Unhandled Lambda invocation failure") *>
+      metricsEmitter
+        .emit(
+          EmfMetric(
+            namespace = Configs.MetricsNamespace,
+            dimensionSets = NonEmptyList.of(List("Service", "Outcome"), List("Service")),
+            dimensions = Map("Service" -> Configs.ServiceName, "Outcome" -> "error"),
+            metrics = NonEmptyList.of(
+              MetricDatum.count("WebhookRequests"),
+              MetricDatum.milliseconds("WebhookLatencyMs", elapsed)
+            )
+          )
+        )
+
+  private def program(event: js.Dynamic, context: js.Dynamic): IO[js.Object] =
+    val invocationCtx =
+      extractRequestId(context).fold(Map.empty[String, String])(CorrelationKeys.invocationContext)
+    Clock[IO].timed(runInvocation(event, invocationCtx).attempt).flatMap {
+      case (_, Right(responseObj)) => IO.pure(responseObj)
+      case (elapsed, Left(err))    => recordUnhandledFailure(invocationCtx, elapsed, err) *> IO.raiseError(err)
+    }
 
   @JSExportTopLevel("handler")
   def handler(event: js.Dynamic, context: js.Dynamic): js.Promise[js.Object] =

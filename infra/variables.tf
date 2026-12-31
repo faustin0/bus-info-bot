@@ -43,3 +43,14 @@ variable "app_version" {
   type        = string
   default     = "dev"
 }
+
+variable "application_log_level" {
+  description = "Lambda JSON application log level filter (must be <= INFO to preserve CloudWatch EMF metric lines)."
+  type        = string
+  default     = "INFO"
+
+  validation {
+    condition     = contains(["TRACE", "DEBUG", "INFO"], var.application_log_level)
+    error_message = "application_log_level must be TRACE, DEBUG, or INFO so Lambda JSON filtering does not drop CloudWatch EMF metric lines."
+  }
+}

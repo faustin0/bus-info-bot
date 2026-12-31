@@ -1,13 +1,13 @@
 package dev.faustin0.bus.bot.observability
 
-import scala.concurrent.duration.*
-
-import cats.Applicative
 import cats.effect.{ Clock, IO, Ref }
 import io.circe.literal.*
 import io.circe.parser.parse
 import munit.CatsEffectSuite
 import org.typelevel.log4cats.LoggerFactory
+
+import scala.concurrent.duration.*
+import scala.util.control.NoStackTrace
 
 class CloudWatchJsonLoggerSuite extends CatsEffectSuite:
   import ObservabilityTestFixtures.*
@@ -16,6 +16,8 @@ class CloudWatchJsonLoggerSuite extends CatsEffectSuite:
   private val expectedTimestamp = "1970-01-01T01:02:03.456Z"
 
   private given Clock[IO] = fixedClock(fixedRealTime)
+
+  final private class StacklessFailure(msg: String) extends RuntimeException(msg) with NoStackTrace
 
   test("LogLevel.fromString parses standard names and aliases case-insensitively") {
     assertEquals(LogLevel.fromString("trace"), Some(LogLevel.Trace))
@@ -35,21 +37,23 @@ class CloudWatchJsonLoggerSuite extends CatsEffectSuite:
     assertEquals(LogLevel.fromEnv(Some("DEBUG"), LogLevel.Warn), LogLevel.Debug)
   }
 
-  test("emits structured JSON with timestamp, service, correlation fields, attributes, and error") {
-    val boom = new IllegalStateException("SQS unavailable")
+  test("emits structured JSON with timestamp, service, correlation fields via addContext, attributes, and error") {
+    val boom     = new StacklessFailure("SQS unavailable")
+    val traceCtx = TraceContext
+      .of("4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7")
+      .getOrElse(fail("Expected valid TraceContext"))
+
     for
       lines <- Ref.of[IO, Vector[String]](Vector.empty)
-      logger = CloudWatchJsonLogger.make[IO](
-                 service = ServiceInfo("lambda-ingest", Some("v1.2.3")),
-                 sink = recordingSink(lines),
-                 minLevel = LogLevel.Trace,
-                 loggerName = Some("dev.faustin0.bus.bot.ingest.WebhookHandler"),
-                 baseCtx = Map(
-                   "invocation_id" -> "req-123",
-                   "trace_id"      -> "4bf92f3577b34da6a3ce929d0e0e4736",
-                   "span_id"       -> "00f067aa0ba902b7"
+      logger = CloudWatchJsonLogger
+                 .make[IO](
+                   service = ServiceInfo("lambda-ingest", Some("v1.2.3")),
+                   sink = recordingSink(lines),
+                   minLevel = LogLevel.Trace,
+                   loggerName = Some("dev.faustin0.bus.bot.ingest.WebhookHandler")
                  )
-               )
+                 .addContext(CorrelationKeys.invocationContext("req-123"))
+                 .addContext(traceCtx.correlationContext)
       _     <- logger.error(Map("update_id" -> "42", "chat_id" -> "99"), boom)("Failed to publish update")
       out   <- lines.get
     yield
@@ -82,15 +86,39 @@ class CloudWatchJsonLoggerSuite extends CatsEffectSuite:
       assertEquals(parse(out.head), Right(expected))
   }
 
-  test("omits optional fields (version, logger, faas, trace_id, span_id, attributes) when absent") {
-    val nameless = new RuntimeException(null: String)
+  test("includes error.stack_trace and error.cause when Throwable carries frames and a cause") {
+    val rootCause = new IllegalArgumentException("bad queue arn")
+    val wrapper   = new IllegalStateException("SQS send rejected", rootCause)
     for
       lines <- Ref.of[IO, Vector[String]](Vector.empty)
       logger = CloudWatchJsonLogger.make[IO](
-                 service = ServiceInfo("lambda-ingest", None),
+                 service = ServiceInfo("lambda-ingest"),
+                 sink = recordingSink(lines),
+                 minLevel = LogLevel.Error
+               )
+      _     <- logger.error(wrapper)("Publish failure")
+      out   <- lines.get
+    yield
+      val errorCursor = parse(out.head).fold(err => fail(err.toString), identity).hcursor.downField("error")
+      assertEquals(errorCursor.get[String]("type"), Right(wrapper.getClass.getName))
+      assertEquals(errorCursor.get[String]("message"), Right("SQS send rejected"))
+      assertEquals(
+        errorCursor.get[String]("cause"),
+        Right(s"${rootCause.getClass.getName}: bad queue arn")
+      )
+      val stack       = errorCursor.get[String]("stack_trace").getOrElse(fail("Expected stack_trace field"))
+      assert(stack.nonEmpty, "stack_trace must not be empty for standard Throwables")
+  }
+
+  test("omits optional fields (blank version, blank logger, faas, trace_id, span_id, attributes) when absent") {
+    val nameless = new RuntimeException(null: String) with NoStackTrace
+    for
+      lines <- Ref.of[IO, Vector[String]](Vector.empty)
+      logger = CloudWatchJsonLogger.make[IO](
+                 service = ServiceInfo("lambda-ingest", Some("   ")),
                  sink = recordingSink(lines),
                  minLevel = LogLevel.Info,
-                 loggerName = Some("")
+                 loggerName = Some("   ")
                )
       _     <- logger.info("Started")
       _     <- logger.error(nameless)("Unexpected error")
@@ -125,19 +153,57 @@ class CloudWatchJsonLoggerSuite extends CatsEffectSuite:
       )
   }
 
-  test("short-circuits below minLevel without evaluating by-name message, Clock, or sink") {
-    val failingClock: Clock[IO] = new Clock[IO]:
-      override def applicative: Applicative[IO]  = Applicative[IO]
-      override def monotonic: IO[FiniteDuration] = IO.raiseError(new AssertionError("monotonic must not be called"))
-      override def realTime: IO[FiniteDuration]  = IO.raiseError(new AssertionError("realTime must not be called"))
+  test("formats exact-second timestamps with .000Z consistently across JVM and JS") {
+    inline given Clock[IO] = fixedClock(1.hour + 2.minutes + 3.seconds)
+    for
+      lines <- Ref.of[IO, Vector[String]](Vector.empty)
+      logger = CloudWatchJsonLogger.make[IO](
+                 service = ServiceInfo("lambda-ingest"),
+                 sink = recordingSink(lines),
+                 minLevel = LogLevel.Info
+               )
+      _     <- logger.info("On exact second")
+      out   <- lines.get
+    yield assertEquals(
+      parse(out.head).flatMap(_.hcursor.get[String]("timestamp")),
+      Right("1970-01-01T01:02:03.000Z")
+    )
+  }
 
+  test("defers by-name message evaluation until the returned effect actually runs") {
+    var evaluated = false
+    for
+      lines   <- Ref.of[IO, Vector[String]](Vector.empty)
+      logger   = CloudWatchJsonLogger.make[IO](
+                   service = ServiceInfo("lambda-ingest"),
+                   sink = recordingSink(lines),
+                   minLevel = LogLevel.Info
+                 )
+      unrun    = logger.info {
+                   evaluated = true
+                   "lazy message"
+                 }
+      _       <- IO(assertEquals(evaluated, false))
+      _       <- unrun
+      _       <- IO(assertEquals(evaluated, true))
+      throwing = logger.info((throw new IllegalStateException("message boom")): String)
+      attempt <- throwing.attempt
+    yield assert(attempt.isLeft, "Exception thrown while building message must be captured inside F")
+  }
+
+  test("short-circuits below minLevel without evaluating by-name message, Clock, or sink") {
     for
       lines     <- Ref.of[IO, Vector[String]](Vector.empty)
-      suppressed = CloudWatchJsonLogger.make[IO](
-                     service = ServiceInfo("lambda-ingest"),
-                     sink = recordingSink(lines),
-                     minLevel = LogLevel.Warn
-                   )(using cats.Monad[IO], failingClock)
+      suppressed = {
+        given Clock[IO] = failingClock
+        CloudWatchJsonLogger
+          .make[IO](
+            service = ServiceInfo("lambda-ingest"),
+            sink = recordingSink(lines),
+            minLevel = LogLevel.Warn
+          )
+          .addContext(CorrelationKeys.invocationContext("inv-suppressed"))
+      }
       tEnabled  <- suppressed.isTraceEnabled
       dEnabled  <- suppressed.isDebugEnabled
       iEnabled  <- suppressed.isInfoEnabled
@@ -168,15 +234,16 @@ class CloudWatchJsonLoggerSuite extends CatsEffectSuite:
       assertEquals(parse(afterEmit(1)).flatMap(_.hcursor.get[String]("level")), Right("ERROR"))
   }
 
-  test("CloudWatchLoggerFactory creates loggers and propagates logger name") {
+  test("CloudWatchLoggerFactory creates loggers and composes with LoggerFactory.addContext") {
     for
       lines                  <- Ref.of[IO, Vector[String]](Vector.empty)
-      given LoggerFactory[IO] = CloudWatchLoggerFactory.make[IO](
-                                  service = ServiceInfo("lambda-ingest", Some("1.0.0")),
-                                  sink = recordingSink(lines),
-                                  minLevel = LogLevel.Debug,
-                                  baseCtx = Map("invocation_id" -> "inv-9")
-                                )
+      given LoggerFactory[IO] = CloudWatchLoggerFactory
+                                  .make[IO](
+                                    service = ServiceInfo("lambda-ingest", Some("1.0.0")),
+                                    sink = recordingSink(lines),
+                                    minLevel = LogLevel.Debug
+                                  )
+                                  .addContext(CorrelationKeys.invocationContext("inv-9"))
       byName                  = LoggerFactory[IO].getLoggerFromName("custom.Logger")
       fromEffect             <- LoggerFactory[IO].fromName("effect.Logger")
       autoNamed               = LoggerFactory[IO].getLogger

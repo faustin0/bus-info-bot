@@ -23,6 +23,13 @@ class TraceContextSuite extends CatsEffectSuite:
       assertEquals(ctx.spanId, "1111111122223333")
       assertEquals(ctx.flags, "00")
       assertEquals(ctx.toTraceparent, "00-4bf92f3577b34da6a3ce929d0e0e4736-1111111122223333-00")
+      assertEquals(
+        ctx.correlationContext,
+        Map(
+          CorrelationKeys.TraceId -> "4bf92f3577b34da6a3ce929d0e0e4736",
+          CorrelationKeys.SpanId  -> "1111111122223333"
+        )
+      )
   }
 
   test("fromHeaderOrNew generates new traceId and spanId when header is missing") {
@@ -59,7 +66,9 @@ class TraceContextSuite extends CatsEffectSuite:
   }
 
   test("childSpan keeps traceId and flags and rotates spanId") {
-    val parent = TraceContext("4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7", "00")
+    val parent = TraceContext
+      .of("4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7", "00")
+      .getOrElse(fail("Expected valid TraceContext"))
     for
       given UUIDGen[IO] <- deterministicUUIDGen(List(uuid3))
       child             <- parent.childSpan[IO]
@@ -68,4 +77,12 @@ class TraceContextSuite extends CatsEffectSuite:
       assertEquals(child.flags, parent.flags)
       assertEquals(child.spanId, "abcdef0123456789")
       assertEquals(child.toTraceparent, "00-4bf92f3577b34da6a3ce929d0e0e4736-abcdef0123456789-00")
+  }
+
+  test("TraceContext.of rejects malformed or all-zero IDs and blocks direct construction at compile time") {
+    assertEquals(TraceContext.of("short", "00f067aa0ba902b7"), None)
+    assertEquals(TraceContext.of("0" * 32, "00f067aa0ba902b7"), None)
+    assertEquals(TraceContext.of("4bf92f3577b34da6a3ce929d0e0e4736", "0" * 16), None)
+    assertEquals(TraceContext.of("4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7", "zz"), None)
+    assert(compileErrors("""TraceContext("x", "y", "zz")""").nonEmpty)
   }

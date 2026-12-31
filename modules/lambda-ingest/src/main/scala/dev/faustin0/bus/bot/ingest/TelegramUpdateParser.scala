@@ -34,6 +34,6 @@ object TelegramUpdateParser:
 
   def parse(rawBody: String): Either[ParseError, TelegramMeta] =
     decode[TelegramMeta](rawBody).leftMap {
-      case err: ParsingFailure => ParseError.InvalidJson(err.message)
-      case _: DecodingFailure  => ParseError.MissingUpdateId
+      case _: ParsingFailure  => ParseError.InvalidJson
+      case _: DecodingFailure => ParseError.MissingUpdateId
     }

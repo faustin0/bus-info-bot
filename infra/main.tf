@@ -101,9 +101,12 @@ resource "aws_lambda_function" "ingest" {
   filename         = var.lambda_zip_path
   source_code_hash = filebase64sha256(var.lambda_zip_path)
 
+  # Must stay <= INFO (enforced by var.application_log_level): with log_format = "JSON",
+  # Lambda host filtering drops stdout lines below application_log_level, and CloudWatch
+  # EMF metric payloads are emitted at INFO.
   logging_config {
     log_format            = "JSON"
-    application_log_level = "INFO"
+    application_log_level = var.application_log_level
     system_log_level      = "WARN"
     log_group             = aws_cloudwatch_log_group.lambda_ingest.name
   }

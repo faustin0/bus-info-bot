@@ -6,13 +6,12 @@ object SecretVerifier:
 
   private val HeaderName = "x-telegram-bot-api-secret-token"
 
-  def verify(headers: Map[String, String], expectedSecret: String): Either[SecretVerificationError, Unit] =
+  def verify(headers: Map[String, String], expectedSecret: WebhookSecret): Either[SecretVerificationError, Unit] =
     for
-      _            <- Either.cond(expectedSecret.nonEmpty, (), SecretVerificationError.EmptyExpectedSecret)
       provided     <- headers.collectFirst { case (k, v) if k.equalsIgnoreCase(HeaderName) => v }
                         .toRight(SecretVerificationError.MissingHeader)
       providedBytes = provided.getBytes(StandardCharsets.UTF_8)
-      expectedBytes = expectedSecret.getBytes(StandardCharsets.UTF_8)
+      expectedBytes = expectedSecret.value.getBytes(StandardCharsets.UTF_8)
       _            <- Either.cond(
                         constantTimeEquals(providedBytes, expectedBytes),
                         (),
