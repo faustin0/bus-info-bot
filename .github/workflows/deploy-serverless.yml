@@ -31,7 +31,7 @@ jobs:
       - name: Cache sbt and Coursier dependencies
         uses: coursier/cache-action@v9
         with:
-          extraKey: lambda-ingest
+          extraKey: serverless
           extraFiles: '.scalafmt.conf'
 
       - name: Set up JDK 25
@@ -48,25 +48,27 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Build lambda-ingest (fullLinkJS)
-        run: sbt lambda-ingest/fullLinkJS
+      - name: Build serverless Lambdas (fullLinkJS)
+        run: sbt ";lambda-ingest/fullLinkJS; lambda-bot/fullLinkJS"
 
-      - name: Package dist/lambda-ingest.zip
+      - name: Package dist/lambda-ingest.zip and dist/lambda-bot.zip
         run: |
           mkdir -p dist
-          INDEX_MJS=$(find target/out -path '*/lambda-ingest-opt/index.mjs' -print -quit)
-          if [ -z "$INDEX_MJS" ]; then
-            echo "ERROR: index.mjs not found after fullLinkJS" >&2
-            exit 1
-          fi
-          zip -j dist/lambda-ingest.zip "$INDEX_MJS"
-          unzip -l dist/lambda-ingest.zip
+          for mod in lambda-ingest lambda-bot; do
+            INDEX_MJS=$(find target/out -path "*/${mod}-opt/index.mjs" -print -quit)
+            if [ -z "$INDEX_MJS" ]; then
+              echo "ERROR: ${mod} index.mjs not found after fullLinkJS" >&2
+              exit 1
+            fi
+            zip -j "dist/${mod}.zip" "$INDEX_MJS"
+            unzip -l "dist/${mod}.zip"
+          done
 
-      - name: Attach lambda-ingest.zip to GitHub Release
+      - name: Attach Lambda zips to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload "$RELEASE_TAG" dist/lambda-ingest.zip --clobber
+        run: gh release upload "$RELEASE_TAG" dist/lambda-ingest.zip dist/lambda-bot.zip --clobber
 
   deploy:
     name: Deploy Serverless Stack
@@ -91,7 +93,7 @@ jobs:
         with:
           ref: ${{ env.RELEASE_TAG }}
 
-      - name: Download immutable lambda-ingest.zip from GitHub Release
+      - name: Download immutable Lambda zips from GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -99,8 +101,9 @@ jobs:
             echo "ERROR: Release tag is empty" >&2
             exit 1
           fi
-          gh release download "$RELEASE_TAG" -p "lambda-ingest.zip" -D dist
+          gh release download "$RELEASE_TAG" -p "lambda-ingest.zip" -p "lambda-bot.zip" -D dist
           unzip -l dist/lambda-ingest.zip
+          unzip -l dist/lambda-bot.zip
 
       - name: Configure AWS credentials via OIDC
         uses: aws-actions/configure-aws-credentials@v6
@@ -123,7 +126,9 @@ jobs:
         env:
           TF_VAR_aws_region: ${{ env.AWS_REGION }}
           TF_VAR_lambda_zip_path: dist/lambda-ingest.zip
+          TF_VAR_lambda_bot_zip_path: dist/lambda-bot.zip
           TF_VAR_telegram_webhook_secret_token: ${{ secrets.TELEGRAM_WEBHOOK_SECRET_TOKEN }}
+          TF_VAR_telegram_bot_token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TF_VAR_alert_email: ${{ vars.ALERT_EMAIL }}
           TF_VAR_app_version: ${{ env.RELEASE_TAG }}
         run: terraform plan -input=false -out=tfplan -no-color
