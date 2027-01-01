@@ -1,6 +1,7 @@
 locals {
-  name_prefix          = "${var.project_name}-${var.environment}"
-  lambda_function_name = "${local.name_prefix}-lambda-ingest"
+  name_prefix              = "${var.project_name}-${var.environment}"
+  lambda_function_name     = "${local.name_prefix}-lambda-ingest"
+  lambda_bot_function_name = "${local.name_prefix}-lambda-bot"
 }
 
 # ------------------------------------------------------------------------------
@@ -18,7 +19,7 @@ resource "aws_sqs_queue" "bot_updates" {
   name                        = "${local.name_prefix}-bot-updates.fifo"
   fifo_queue                  = true
   content_based_deduplication = false
-  visibility_timeout_seconds  = 60
+  visibility_timeout_seconds  = 180 # 6x lambda-bot timeout (30s) per AWS SQS + Lambda guidance
   sqs_managed_sse_enabled     = true
 
   redrive_policy = jsonencode({
@@ -33,6 +34,11 @@ resource "aws_sqs_queue" "bot_updates" {
 
 resource "aws_cloudwatch_log_group" "lambda_ingest" {
   name              = "/aws/lambda/${local.lambda_function_name}"
+  retention_in_days = 14
+}
+
+resource "aws_cloudwatch_log_group" "lambda_bot" {
+  name              = "/aws/lambda/${local.lambda_bot_function_name}"
   retention_in_days = 14
 }
 
@@ -86,8 +92,46 @@ resource "aws_iam_role_policy_attachment" "lambda_ingest" {
   policy_arn = aws_iam_policy.lambda_ingest.arn
 }
 
+resource "aws_iam_role" "lambda_bot" {
+  name               = "tf-${local.lambda_bot_function_name}-role"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+}
+
+data "aws_iam_policy_document" "lambda_bot_permissions" {
+  statement {
+    sid    = "WriteOwnCloudWatchLogs"
+    effect = "Allow"
+    actions = [
+      "logs:CreateLogStream",
+      "logs:PutLogEvents",
+    ]
+    resources = ["${aws_cloudwatch_log_group.lambda_bot.arn}:*"]
+  }
+
+  statement {
+    sid    = "ConsumeBotUpdatesQueue"
+    effect = "Allow"
+    actions = [
+      "sqs:ReceiveMessage",
+      "sqs:DeleteMessage",
+      "sqs:GetQueueAttributes",
+    ]
+    resources = [aws_sqs_queue.bot_updates.arn]
+  }
+}
+
+resource "aws_iam_policy" "lambda_bot" {
+  name   = "tf-${local.lambda_bot_function_name}-policy"
+  policy = data.aws_iam_policy_document.lambda_bot_permissions.json
+}
+
+resource "aws_iam_role_policy_attachment" "lambda_bot" {
+  role       = aws_iam_role.lambda_bot.name
+  policy_arn = aws_iam_policy.lambda_bot.arn
+}
+
 # ------------------------------------------------------------------------------
-# Lambda Function + Public Function URL (no VPC, no API Gateway, ARM64, 128 MB)
+# Lambda Function + Public Function URL (no VPC, no API Gateway, ARM64, 256 MB)
 # ------------------------------------------------------------------------------
 
 resource "aws_lambda_function" "ingest" {
@@ -148,6 +192,60 @@ resource "aws_lambda_permission" "allow_public_function_url_invoke" {
   function_name            = aws_lambda_function.ingest.function_name
   principal                = "*"
   invoked_via_function_url = true
+}
+
+# ------------------------------------------------------------------------------
+# Bot Worker Lambda + SQS FIFO Trigger (ARM64, 256 MB, Partial Batch Failures)
+# ------------------------------------------------------------------------------
+
+resource "aws_lambda_function" "bot" {
+  function_name    = local.lambda_bot_function_name
+  role             = aws_iam_role.lambda_bot.arn
+  runtime          = "nodejs24.x"
+  architectures    = ["arm64"]
+  handler          = "index.handler"
+  memory_size      = 256
+  timeout          = 30
+  filename         = var.lambda_bot_zip_path
+  source_code_hash = filebase64sha256(var.lambda_bot_zip_path)
+
+  # Must stay <= INFO (enforced by var.application_log_level): with log_format = "JSON",
+  # Lambda host filtering drops stdout lines below application_log_level, and CloudWatch
+  # EMF metric payloads are emitted at INFO.
+  logging_config {
+    log_format            = "JSON"
+    application_log_level = var.application_log_level
+    system_log_level      = "WARN"
+    log_group             = aws_cloudwatch_log_group.lambda_bot.name
+  }
+
+  environment {
+    variables = {
+      APP_VERSION        = var.app_version
+      TELEGRAM_BOT_TOKEN = var.telegram_bot_token
+    }
+  }
+
+  tags = {
+    app_version = var.app_version
+  }
+
+  depends_on = [
+    aws_cloudwatch_log_group.lambda_bot,
+    aws_iam_role_policy_attachment.lambda_bot,
+  ]
+}
+
+resource "aws_lambda_event_source_mapping" "bot_updates" {
+  event_source_arn        = aws_sqs_queue.bot_updates.arn
+  function_name           = aws_lambda_function.bot.arn
+  batch_size              = 5
+  enabled                 = true
+  function_response_types = ["ReportBatchItemFailures"]
+
+  scaling_config {
+    maximum_concurrency = 2
+  }
 }
 
 # ------------------------------------------------------------------------------

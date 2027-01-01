@@ -21,6 +21,11 @@ variable "lambda_zip_path" {
   type        = string
 }
 
+variable "lambda_bot_zip_path" {
+  description = "Path to the lambda-bot.zip deployment package containing index.mjs."
+  type        = string
+}
+
 variable "telegram_webhook_secret_token" {
   description = "Expected X-Telegram-Bot-Api-Secret-Token header value for webhook authentication."
   type        = string
@@ -29,6 +34,17 @@ variable "telegram_webhook_secret_token" {
   validation {
     condition     = length(trimspace(var.telegram_webhook_secret_token)) > 0
     error_message = "telegram_webhook_secret_token must not be empty."
+  }
+}
+
+variable "telegram_bot_token" {
+  description = "Telegram Bot API token (@BotFather) used by lambda-bot to send replies."
+  type        = string
+  sensitive   = true
+
+  validation {
+    condition     = length(trimspace(var.telegram_bot_token)) > 0
+    error_message = "telegram_bot_token must not be empty."
   }
 }
 
