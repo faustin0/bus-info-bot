@@ -1,7 +1,8 @@
 locals {
-  # Keep in sync with modules/lambda-ingest/src/main/scala/dev/faustin0/bus/bot/ingest/Configs.scala
-  metrics_namespace = "BusInfoBot"
-  metrics_service   = "lambda-ingest"
+  # Keep in sync with Configs.scala in modules/lambda-ingest and modules/lambda-bot
+  metrics_namespace   = "BusInfoBot"
+  metrics_service     = "lambda-ingest"
+  bot_metrics_service = "lambda-bot"
 }
 
 # ------------------------------------------------------------------------------
@@ -136,6 +137,88 @@ resource "aws_cloudwatch_dashboard" "ingest" {
           ]
         }
       },
+      {
+        type   = "metric"
+        x      = 0
+        y      = 18
+        width  = 12
+        height = 6
+        properties = {
+          title   = "Bot Updates by Outcome"
+          view    = "timeSeries"
+          stacked = true
+          region  = var.aws_region
+          stat    = "Sum"
+          period  = 300
+          yAxis   = { left = { min = 0 } }
+          metrics = [
+            [local.metrics_namespace, "BotUpdates", "Service", local.bot_metrics_service, "Outcome", "replied", { label = "replied", color = "#2ca02c" }],
+            [local.metrics_namespace, "BotUpdates", "Service", local.bot_metrics_service, "Outcome", "ignored", { label = "ignored", color = "#7f7f7f" }],
+            [local.metrics_namespace, "BotUpdates", "Service", local.bot_metrics_service, "Outcome", "error", { label = "error", color = "#d62728" }],
+          ]
+        }
+      },
+      {
+        type   = "metric"
+        x      = 12
+        y      = 18
+        width  = 12
+        height = 6
+        properties = {
+          title   = "Bot Processing Latency (ms)"
+          view    = "timeSeries"
+          stacked = false
+          region  = var.aws_region
+          period  = 300
+          yAxis   = { left = { min = 0 } }
+          metrics = [
+            [local.metrics_namespace, "BotLatencyMs", "Service", local.bot_metrics_service, { stat = "Average", label = "Average" }],
+            [local.metrics_namespace, "BotLatencyMs", "Service", local.bot_metrics_service, { stat = "p95", label = "p95" }],
+            [local.metrics_namespace, "BotLatencyMs", "Service", local.bot_metrics_service, { stat = "Maximum", label = "Maximum" }],
+          ]
+        }
+      },
+      {
+        type   = "metric"
+        x      = 0
+        y      = 24
+        width  = 12
+        height = 6
+        properties = {
+          title   = "Bot Lambda Invocations, Errors & Throttles"
+          view    = "timeSeries"
+          stacked = false
+          region  = var.aws_region
+          stat    = "Sum"
+          period  = 300
+          yAxis   = { left = { min = 0 } }
+          metrics = [
+            ["AWS/Lambda", "Invocations", "FunctionName", aws_lambda_function.bot.function_name, { label = "Invocations", color = "#1f77b4" }],
+            ["AWS/Lambda", "Errors", "FunctionName", aws_lambda_function.bot.function_name, { label = "Errors", color = "#d62728" }],
+            ["AWS/Lambda", "Throttles", "FunctionName", aws_lambda_function.bot.function_name, { label = "Throttles", color = "#ff7f0e" }],
+          ]
+        }
+      },
+      {
+        type   = "metric"
+        x      = 12
+        y      = 24
+        width  = 12
+        height = 6
+        properties = {
+          title   = "Bot Lambda Duration (ms)"
+          view    = "timeSeries"
+          stacked = false
+          region  = var.aws_region
+          period  = 300
+          yAxis   = { left = { min = 0 } }
+          metrics = [
+            ["AWS/Lambda", "Duration", "FunctionName", aws_lambda_function.bot.function_name, { stat = "Average", label = "Average" }],
+            ["AWS/Lambda", "Duration", "FunctionName", aws_lambda_function.bot.function_name, { stat = "p95", label = "p95" }],
+            ["AWS/Lambda", "Duration", "FunctionName", aws_lambda_function.bot.function_name, { stat = "Maximum", label = "Maximum" }],
+          ]
+        }
+      },
     ]
   })
 }
@@ -145,8 +228,11 @@ resource "aws_cloudwatch_dashboard" "ingest" {
 # ------------------------------------------------------------------------------
 
 resource "aws_cloudwatch_query_definition" "app_logs" {
-  name            = "${local.name_prefix}/app-logs"
-  log_group_names = [aws_cloudwatch_log_group.lambda_ingest.name]
+  name = "${local.name_prefix}/app-logs"
+  log_group_names = [
+    aws_cloudwatch_log_group.lambda_ingest.name,
+    aws_cloudwatch_log_group.lambda_bot.name,
+  ]
 
   query_string = <<-EOT
     fields
@@ -161,8 +247,10 @@ resource "aws_cloudwatch_query_definition" "app_logs" {
       trace_id,
       span_id,
       attributes.reason,
+      attributes.sqs_message_id,
       attributes.update_id,
       attributes.chat_id,
+      attributes.e2e_latency_ms,
       error.type,
       error.message,
       error.cause,
@@ -174,19 +262,25 @@ resource "aws_cloudwatch_query_definition" "app_logs" {
 }
 
 resource "aws_cloudwatch_query_definition" "errors_and_warnings" {
-  name            = "${local.name_prefix}/errors-and-warnings"
-  log_group_names = [aws_cloudwatch_log_group.lambda_ingest.name]
+  name = "${local.name_prefix}/errors-and-warnings"
+  log_group_names = [
+    aws_cloudwatch_log_group.lambda_ingest.name,
+    aws_cloudwatch_log_group.lambda_bot.name,
+  ]
 
   query_string = <<-EOT
     fields
       @timestamp,
       level,
+      service.name,
       message,
       faas.invocation_id,
       trace_id,
       attributes.reason,
+      attributes.sqs_message_id,
       attributes.update_id,
       attributes.chat_id,
+      attributes.e2e_latency_ms,
       error.type,
       error.message,
       error.cause,
@@ -198,22 +292,30 @@ resource "aws_cloudwatch_query_definition" "errors_and_warnings" {
 }
 
 resource "aws_cloudwatch_query_definition" "trace_lookup" {
-  name            = "${local.name_prefix}/trace-lookup"
-  log_group_names = [aws_cloudwatch_log_group.lambda_ingest.name]
+  name = "${local.name_prefix}/trace-lookup"
+  log_group_names = [
+    aws_cloudwatch_log_group.lambda_ingest.name,
+    aws_cloudwatch_log_group.lambda_bot.name,
+  ]
 
   query_string = <<-EOT
     fields
       @timestamp,
       level,
+      service.name,
       message,
       trace_id,
       span_id,
       faas.invocation_id,
       attributes.reason,
+      attributes.sqs_message_id,
       attributes.update_id,
       attributes.chat_id,
+      attributes.e2e_latency_ms,
       Outcome,
       WebhookLatencyMs,
+      BotLatencyMs,
+      e2e_latency_ms,
       error.type,
       error.message
     | filter ispresent(trace_id)
@@ -233,6 +335,20 @@ resource "aws_cloudwatch_query_definition" "outcome_breakdown" {
         sum(WebhookRequests) as requests,
         avg(WebhookLatencyMs) as avg_ms,
         pct(WebhookLatencyMs, 95) as p95_ms
+      by Outcome, bin(5m)
+  EOT
+}
+
+resource "aws_cloudwatch_query_definition" "bot_outcome_breakdown" {
+  name            = "${local.name_prefix}/bot-outcome-breakdown"
+  log_group_names = [aws_cloudwatch_log_group.lambda_bot.name]
+
+  query_string = <<-EOT
+    filter ispresent(_aws.Timestamp)
+    | stats
+        sum(BotUpdates) as updates,
+        avg(BotLatencyMs) as avg_ms,
+        pct(BotLatencyMs, 95) as p95_ms
       by Outcome, bin(5m)
   EOT
 }

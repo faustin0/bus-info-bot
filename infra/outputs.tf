@@ -13,7 +13,12 @@ output "sqs_dlq_url" {
   value       = aws_sqs_queue.bot_updates_dlq.url
 }
 
+output "lambda_bot_function_name" {
+  description = "Name of the SQS-triggered bot worker Lambda function."
+  value       = aws_lambda_function.bot.function_name
+}
+
 output "cloudwatch_dashboard_url" {
-  description = "Direct AWS Console URL for the ingest CloudWatch dashboard."
+  description = "Direct AWS Console URL for the serverless CloudWatch dashboard."
   value       = "https://${var.aws_region}.console.aws.amazon.com/cloudwatch/home?region=${var.aws_region}#dashboards:name=${aws_cloudwatch_dashboard.ingest.dashboard_name}"
 }
