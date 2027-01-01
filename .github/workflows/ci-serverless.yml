@@ -6,6 +6,7 @@ on:
     paths:
       - 'modules/observability/**'
       - 'modules/lambda-ingest/**'
+      - 'modules/lambda-bot/**'
       - 'infra/**'
       - 'build.sbt'
       - 'project/**'
@@ -16,6 +17,7 @@ on:
     paths:
       - 'modules/observability/**'
       - 'modules/lambda-ingest/**'
+      - 'modules/lambda-bot/**'
       - 'infra/**'
       - 'build.sbt'
       - 'project/**'
@@ -31,7 +33,7 @@ concurrency:
 
 jobs:
   build-and-test:
-    name: Build, Test & Package lambda-ingest
+    name: Build, Test & Package Serverless Lambdas
     runs-on: ubuntu-latest
 
     steps:
@@ -41,7 +43,7 @@ jobs:
       - name: Cache sbt and Coursier dependencies
         uses: coursier/cache-action@v9
         with:
-          extraKey: lambda-ingest
+          extraKey: serverless
           extraFiles: '.scalafmt.conf'
 
       - name: Set up JDK 25
@@ -59,24 +61,26 @@ jobs:
           node-version: '24'
 
       - name: Format check, test, and fullLinkJS
-        run: sbt ";serverless/scalafmtCheckAll; serverless/test; lambda-ingest/fullLinkJS"
+        run: sbt ";serverless/scalafmtCheckAll; serverless/test; lambda-ingest/fullLinkJS; lambda-bot/fullLinkJS"
 
-      - name: Package dist/lambda-ingest.zip
+      - name: Package dist/lambda-ingest.zip and dist/lambda-bot.zip
         run: |
           mkdir -p dist
-          INDEX_MJS=$(find target/out -path '*/lambda-ingest-opt/index.mjs' -print -quit)
-          if [ -z "$INDEX_MJS" ]; then
-            echo "ERROR: index.mjs not found after fullLinkJS" >&2
-            exit 1
-          fi
-          zip -j dist/lambda-ingest.zip "$INDEX_MJS"
-          unzip -l dist/lambda-ingest.zip
+          for mod in lambda-ingest lambda-bot; do
+            INDEX_MJS=$(find target/out -path "*/${mod}-opt/index.mjs" -print -quit)
+            if [ -z "$INDEX_MJS" ]; then
+              echo "ERROR: ${mod} index.mjs not found after fullLinkJS" >&2
+              exit 1
+            fi
+            zip -j "dist/${mod}.zip" "$INDEX_MJS"
+            unzip -l "dist/${mod}.zip"
+          done
 
-      - name: Upload temporary lambda-ingest.zip artifact
+      - name: Upload temporary Lambda zip artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: lambda-ingest.zip
-          path: dist/lambda-ingest.zip
+          name: serverless-lambdas
+          path: dist/*.zip
           retention-days: 1
           if-no-files-found: error
 
@@ -98,10 +102,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
-      - name: Download lambda-ingest.zip artifact
+      - name: Download Lambda zip artifacts
         uses: actions/download-artifact@v8
         with:
-          name: lambda-ingest.zip
+          name: serverless-lambdas
           path: infra/dist
 
       - name: Configure AWS credentials via OIDC
@@ -132,7 +136,9 @@ jobs:
         env:
           TF_VAR_aws_region: ${{ env.AWS_REGION }}
           TF_VAR_lambda_zip_path: dist/lambda-ingest.zip
+          TF_VAR_lambda_bot_zip_path: dist/lambda-bot.zip
           TF_VAR_telegram_webhook_secret_token: ${{ secrets.TELEGRAM_WEBHOOK_SECRET_TOKEN }}
+          TF_VAR_telegram_bot_token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TF_VAR_alert_email: ${{ vars.ALERT_EMAIL }}
           TF_VAR_app_version: pr-${{ github.event.pull_request.number }}
         run: terraform plan -input=false -no-color
