@@ -114,7 +114,7 @@ jobs:
       - name: Set up Terraform
         uses: hashicorp/setup-terraform@v4
         with:
-          terraform_version: '1.11.4'
+          terraform_version: '1.17.3'
 
       - name: Terraform Init
         run: |
@@ -125,7 +125,7 @@ jobs:
       - name: Terraform Plan
         env:
           TF_VAR_aws_region: ${{ env.AWS_REGION }}
-          TF_VAR_lambda_zip_path: dist/lambda-ingest.zip
+          TF_VAR_lambda_ingest_zip_path: dist/lambda-ingest.zip
           TF_VAR_lambda_bot_zip_path: dist/lambda-bot.zip
           TF_VAR_telegram_webhook_secret_token: ${{ secrets.TELEGRAM_WEBHOOK_SECRET_TOKEN }}
           TF_VAR_telegram_bot_token: ${{ secrets.TELEGRAM_BOT_TOKEN }}

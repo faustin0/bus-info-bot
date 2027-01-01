@@ -8,7 +8,7 @@ Multi-module Scala repository migrating progressively from ECS long polling (`po
 - `modules/observability` — Cross-platform (**Scala 3.9** JS + JVM) structured logging (`log4cats-core`), W3C `traceparent` propagation, and CloudWatch EMF metrics.
 - `modules/lambda-ingest` — Serverless webhook ingestion Lambda on **Scala 3.9 + Scala.js** (Cats Effect 3 + Circe, compiled to a single ES Module `index.mjs` for AWS Lambda `nodejs24.x` / `arm64`, zero `node_modules`).
 - `modules/lambda-bot` — Serverless SQS-triggered Telegram worker Lambda on **Scala 3.9 + Scala.js** (Cats Effect 3 + http4s-client/http4s-dom + Circe, compiled to a single ES Module `index.mjs` for AWS Lambda `nodejs24.x` / `arm64`, zero `node_modules`).
-- `infra/` — Isolated Terraform stack for the serverless stack (`lambda-ingest` + Function URL, SQS FIFO + DLQ, `lambda-bot` + SQS FIFO Event Source Mapping, CloudWatch Logs 14-day retention, dashboard & Logs Insights queries, least-privilege IAM, optional DLQ alarm).
+- `infra/` — Terraform stack for the serverless resources (`lambda-ingest` + Function URL, SQS FIFO + DLQ, `lambda-bot` + SQS FIFO Event Source Mapping, CloudWatch Logs/dashboard/Logs Insights, least-privilege IAM, optional DLQ alarm). See [infra/README.md](infra/README.md) for layout and naming conventions.
 
 ## Local Commands
 
