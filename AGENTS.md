@@ -6,9 +6,10 @@ Guidelines for coding agents working in `bus-info-bot`.
 
 - `modules/observability`: Shared Scala 3 cross-platform (`JSPlatform` + `JVMPlatform`) observability module (`log4cats-core` `SelfAwareStructuredLogger`/`LoggerFactory`, `CorrelationKeys`, W3C `traceparent` `TraceContext`, CloudWatch EMF `MetricsEmitter`). Compiled with `TpolecatPlugin` in `CiMode`.
 - `modules/lambda-ingest`: Scala 3 + Scala.js serverless webhook ingestion Lambda (Cats Effect 3, Circe, MUnit), depending on `observability.js`. Compiled with `TpolecatPlugin` in `CiMode` (strict warnings treated as errors).
-- `serverless` (sbt aggregator): Aggregates all serverless modules (`observabilityJS`, `observabilityJVM`, `lambda-ingest`).
+- `modules/lambda-bot`: Scala 3 + Scala.js serverless SQS-triggered Telegram worker Lambda (Cats Effect 3, http4s-client/http4s-dom, Circe, MUnit), depending on `observability.js`. Keeps JS isolated to `edge/LambdaEntrypoint.scala` for easy Feral `IOLambda` migration. Compiled with `TpolecatPlugin` in `CiMode`.
+- `serverless` (sbt aggregator): Aggregates all serverless modules (`observabilityJS`, `observabilityJVM`, `lambda-ingest`, `lambda-bot`).
 - `modules/polling-bot`: Legacy Telegram bot on Scala 2.13 (JVM, Cats Effect 3, http4s, fs2, Canoe, Circe, ScalaTest).
-- `infra/`: Terraform stack for the serverless ingest resources.
+- `infra/`: Terraform stack for the serverless resources (`lambda-ingest`, SQS FIFO + DLQ, `lambda-bot`, CloudWatch dashboard & Logs Insights queries).
 
 ## Coding Style & FP Idioms
 The compiler is your best friend, always strive for compile time safety and checks, instead of runtime ones.
@@ -59,8 +60,8 @@ Always prefer high-level, idiomatic functional programming and built-in library 
 Before finishing, verify formatting, tests, and linking for the affected module(s):
 
 ```bash
-# serverless modules (observabilityJS, observabilityJVM, lambda-ingest)
-sbt ";serverless/scalafmtCheckAll; serverless/test; lambda-ingest/fullLinkJS"
+# serverless modules (observabilityJS, observabilityJVM, lambda-ingest, lambda-bot)
+sbt ";serverless/scalafmtCheckAll; serverless/test; lambda-ingest/fullLinkJS; lambda-bot/fullLinkJS"
 
 # polling-bot (Scala 2.13 JVM)
 sbt ";polling-bot/scalafmtCheckAll; polling-bot/test"
