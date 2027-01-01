@@ -29,6 +29,7 @@ The compiler is your best friend: enforce invariants at compile time rather than
 - Use `modules/observability` in serverless modules:
   - Application services must depend only on Typelevel `log4cats-core` (`LoggerFactory[F]` / `SelfAwareStructuredLogger[F]`), never custom logger interfaces, `Console[F]`, or `console.log`.
   - Structured JSON logs follow AWS Lambda JSON logging + OpenTelemetry semantic fields, written via `PlatformLogSink.stdout` (`process.stdout.write` on JS) with Scala-side `LogLevel` short-circuit filtering aligned with `AWS_LAMBDA_LOG_LEVEL`. Attach correlation fields (`CorrelationKeys` / `TraceContext#correlationContext`) via `log4cats` `addContext`.
+  - **Never lose stack traces when handling or mapping errors**: Always propagate and log the original `Throwable` cause chain and stack trace (scrubbing secrets from error messages when wrapping exceptions that may contain tokens/URLs) so `error.stack_trace` preserves full root-cause diagnostics.
   - Propagate W3C `traceparent` via `TraceContext` (`UUIDGen[F]`) across HTTP/SQS boundaries, and emit custom metrics via CloudWatch EMF (`MetricsEmitter[F]` / `CloudWatchEmfEmitter`) using total, type-safe `MetricDatum` constructors (`count`, `milliseconds`), keeping high-cardinality fields (`trace_id`, `span_id`, `update_id`, `chat_id`) strictly in `properties`, never in `dimensions`.
   - Lambda JSON `application_log_level` must remain `<= INFO` (`TRACE`, `DEBUG`, or `INFO`), since Lambda host filtering drops `INFO`-leveled EMF stdout lines when set to `WARN` or higher.
 

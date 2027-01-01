@@ -2,6 +2,8 @@ package dev.faustin0.bus.bot.serverless
 
 import java.util.concurrent.TimeoutException
 
+import scala.util.control.NoStackTrace
+
 import cats.effect.{ IO, Ref }
 import dev.faustin0.bus.bot.observability.TraceContext
 import io.circe.Json
@@ -182,22 +184,32 @@ class Http4sTelegramClientSuite extends CatsEffectSuite:
       errMalformed <- clientMalformed.sendMessage(SendMessageRequest(ChatId(42L), validText), traceCtx).attempt
     yield
       assertEquals(errFalse, Left(TelegramSendError.TransientApiError(200, "Unexpected failure", None)))
-      assertEquals(
-        errMalformed,
-        Left(TelegramSendError.TransientApiError(200, "Malformed Telegram API response", None))
-      )
+      errMalformed match
+        case Left(
+              err @ TelegramSendError.TransientApiError(200, "Malformed Telegram API response", None, Some(cause))
+            ) =>
+          assert(err.getStackTrace.nonEmpty, "TransientApiError must carry call-site stack trace")
+          assertEquals(err.getCause, cause)
+          assert(cause.getMessage.nonEmpty, "Underlying parse failure diagnostic must be preserved")
+        case other =>
+          fail(s"Expected TransientApiError with preserved decode cause, got: $other")
   }
 
-  test("scrubs raw and URL-encoded bot token from transport exceptions and HTTP error descriptions") {
-    val encodedToken = rawToken.replace(":", "%3A")
-    val failingNet   = stubClient { _ =>
-      IO.raiseError(
-        new TimeoutException(
-          s"Request to https://api.telegram.org/bot$rawToken/sendMessage ($encodedToken) timed out after 4 seconds"
-        )
-      )
-    }
-    val failingHttp  = stubClient { _ =>
+  test("scrubs bot token from exception messages while preserving full stack traces and causes") {
+    import Http4sTelegramClient.scrubMessages
+
+    val encodedUpper = rawToken.replace(":", "%3A")
+    val encodedLower = rawToken.replace(":", "%3a")
+    val rootCause    = new IllegalStateException(s"socket closed for $encodedLower")
+    val suppressed   = new RuntimeException(s"suppressed $rawToken")
+    val timeoutErr   = new TimeoutException(
+      s"Request to https://api.telegram.org/bot$rawToken/sendMessage ($encodedUpper) timed out after 4 seconds"
+    )
+    timeoutErr.initCause(rootCause)
+    timeoutErr.addSuppressed(suppressed)
+
+    val failingNet  = stubClient(_ => IO.raiseError(timeoutErr))
+    val failingHttp = stubClient { _ =>
       IO.pure(
         Response[IO](Status.BadGateway).withEntity(
           json"""{"ok":false,"error_code":502,"description":${s"Upstream failed for bot$rawToken"}}"""
@@ -210,20 +222,46 @@ class Http4sTelegramClientSuite extends CatsEffectSuite:
       httpRes <- failingHttp.sendMessage(SendMessageRequest(ChatId(42L), validText), traceCtx).attempt
     yield
       netRes match
-        case Left(err @ TelegramSendError.TransportFailure(msg)) =>
+        case Left(err @ TelegramSendError.TransportFailure(msg, Some(cause))) =>
           assert(!msg.contains(rawToken), s"Raw token leaked in error: $msg")
-          assert(!msg.contains(encodedToken), s"URL-encoded token leaked in error: $msg")
+          assert(!msg.contains(encodedUpper), s"URL-encoded token leaked in error: $msg")
           assert(!msg.contains("AAFakeSecretTokenValue_999"), s"Token secret part leaked in error: $msg")
           assert(!err.getMessage.contains(rawToken))
           assert(msg.contains("<redacted-bot-token>"))
-        case other                                               =>
-          fail(s"Expected TransportFailure, got: $other")
+
+          assertEquals(err.getCause, cause)
+          assertEquals(cause.getStackTrace.toList, timeoutErr.getStackTrace.toList)
+          assert(!cause.getMessage.contains(rawToken))
+          assert(!cause.getMessage.contains(encodedUpper))
+          assert(!cause.getMessage.contains("AAFakeSecretTokenValue_999"))
+          assert(cause.getMessage.contains("TimeoutException"))
+
+          val nested = Option(cause.getCause).getOrElse(fail("Expected nested root cause to be preserved"))
+          assertEquals(nested.getStackTrace.toList, rootCause.getStackTrace.toList)
+          assert(!nested.getMessage.contains(encodedLower))
+          assert(!nested.getMessage.contains("AAFakeSecretTokenValue_999"))
+          assert(nested.getMessage.contains("<redacted-bot-token>"))
+          assert(nested.getMessage.contains("IllegalStateException"))
+
+          val scrubbedSuppressed = cause.getSuppressed.toList
+          assertEquals(scrubbedSuppressed.size, 1)
+          assert(!scrubbedSuppressed.head.getMessage.contains(rawToken))
+          assert(!scrubbedSuppressed.head.getMessage.contains("AAFakeSecretTokenValue_999"))
+          assert(scrubbedSuppressed.head.getMessage.contains("<redacted-bot-token>"))
+        case other                                                            =>
+          fail(s"Expected TransportFailure with preserved cause, got: $other")
 
       httpRes match
-        case Left(TelegramSendError.TransientApiError(502, desc, None)) =>
+        case Left(TelegramSendError.TransientApiError(502, desc, None, None)) =>
           assert(!desc.contains(rawToken), s"Raw token leaked in HTTP error: $desc")
           assert(!desc.contains("AAFakeSecretTokenValue_999"))
           assert(desc.contains("<redacted-bot-token>"))
-        case other                                                      =>
+        case other                                                            =>
           fail(s"Expected TransientApiError(502), got: $other")
+
+      val stackless = new RuntimeException(s"stackless $rawToken") with NoStackTrace
+      val scrubbed  = stackless.scrubMessages(botToken.scrub)
+      assertEquals(scrubbed.getStackTrace.toList, Nil)
+      assert(!scrubbed.getMessage.contains(rawToken))
+      assert(scrubbed.getMessage.contains("<redacted-bot-token>"))
   }

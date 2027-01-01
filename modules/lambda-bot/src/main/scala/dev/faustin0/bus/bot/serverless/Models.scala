@@ -93,18 +93,23 @@ final case class SendMessageRequest(
   replyToMessageId: Option[MessageId] = None
 )
 
-enum TelegramSendError(detail: String) extends RuntimeException(detail):
+enum TelegramSendError(detail: String, cause: Throwable = null) extends RuntimeException(detail, cause):
 
   case PermanentClientError(statusCode: Int, description: String)
       extends TelegramSendError(s"Telegram permanent client error ($statusCode): $description")
 
   case Unauthorized(description: String) extends TelegramSendError(s"Telegram unauthorized (401): $description")
 
-  case TransientApiError(statusCode: Int, description: String, retryAfterSeconds: Option[Int])
-      extends TelegramSendError(
+  case TransientApiError(
+    statusCode: Int,
+    description: String,
+    retryAfterSeconds: Option[Int],
+    underlying: Option[Throwable] = None
+  ) extends TelegramSendError(
         s"Telegram transient API error ($statusCode): $description" +
-          retryAfterSeconds.fold("")(seconds => s" (retry_after=${seconds}s)")
+          retryAfterSeconds.fold("")(seconds => s" (retry_after=${seconds}s)"),
+        underlying.orNull
       )
 
-  case TransportFailure(redactedMessage: String)
-      extends TelegramSendError(s"Telegram transport failure: $redactedMessage")
+  case TransportFailure(redactedMessage: String, underlying: Option[Throwable] = None)
+      extends TelegramSendError(s"Telegram transport failure: $redactedMessage", underlying.orNull)
