@@ -1,12 +1,14 @@
 # bus-info-bot
 
-Multi-module Scala repository migrating progressively from ECS long polling (`polling-bot`) to an AWS Always Free serverless architecture (`lambda-ingest` + SQS FIFO).
+Multi-module Scala repository migrating progressively from ECS long polling (`polling-bot`) to an AWS Always Free serverless architecture (`lambda-ingest` -> SQS FIFO -> `lambda-bot`).
 
 ## Modules
 
 - `modules/polling-bot` — Legacy Telegram bot on **Scala 2.13 (JVM)** packaged via `sbt-native-packager` and `Dockerfile`.
-- `modules/lambda-ingest` — Serverless webhook ingestion Lambda on **Scala 3.3 LTS + Scala.js** (Cats Effect 3 + Circe, compiled to a single ES Module `index.mjs` for AWS Lambda `nodejs24.x` / `arm64`, zero `node_modules`).
-- `infra/` — Isolated Terraform stack for the serverless ingest resources (Lambda + Function URL, SQS FIFO + DLQ, CloudWatch Logs 14-day retention, least-privilege IAM, optional DLQ alarm).
+- `modules/observability` — Cross-platform (**Scala 3.9** JS + JVM) structured logging (`log4cats-core`), W3C `traceparent` propagation, and CloudWatch EMF metrics.
+- `modules/lambda-ingest` — Serverless webhook ingestion Lambda on **Scala 3.9 + Scala.js** (Cats Effect 3 + Circe, compiled to a single ES Module `index.mjs` for AWS Lambda `nodejs24.x` / `arm64`, zero `node_modules`).
+- `modules/lambda-bot` — Serverless SQS-triggered Telegram worker Lambda on **Scala 3.9 + Scala.js** (Cats Effect 3 + http4s-client/http4s-dom + Circe, compiled to a single ES Module `index.mjs` for AWS Lambda `nodejs24.x` / `arm64`, zero `node_modules`).
+- `infra/` — Isolated Terraform stack for the serverless stack (`lambda-ingest` + Function URL, SQS FIFO + DLQ, `lambda-bot` + SQS FIFO Event Source Mapping, CloudWatch Logs 14-day retention, dashboard & Logs Insights queries, least-privilege IAM, optional DLQ alarm).
 
 ## Local Commands
 
@@ -15,8 +17,8 @@ Multi-module Scala repository migrating progressively from ECS long polling (`po
 sbt ";polling-bot/scalafmtCheckAll; polling-bot/test; polling-bot/stage"
 docker build .
 
-# Serverless ingest Lambda (Scala 3 + Scala.js)
-sbt ";lambda-ingest/scalafmtCheckAll; lambda-ingest/test; lambda-ingest/fullLinkJS"
+# Serverless stack (observabilityJS/JVM, lambda-ingest, lambda-bot)
+sbt ";serverless/scalafmtCheckAll; serverless/test; lambda-ingest/fullLinkJS; lambda-bot/fullLinkJS"
 ```
 
 ## Webhook CLI
@@ -49,6 +51,7 @@ Required GitHub Secrets:
 - `AWS_ROLE_ARN` — IAM Role ARN trusted by GitHub OIDC for Terraform.
 - `TF_STATE_BUCKET` — S3 bucket name for Terraform remote state (uses native S3 lockfile `use_lockfile = true`).
 - `TELEGRAM_WEBHOOK_SECRET_TOKEN` — Secret token configured on the ingest Lambda.
+- `TELEGRAM_BOT_TOKEN` — Telegram Bot API token (`@BotFather`) configured on `lambda-bot`.
 
 Optional GitHub Repository Variables:
 - `AWS_REGION` (default: `eu-central-1`)
