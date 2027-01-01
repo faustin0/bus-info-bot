@@ -1,12 +1,13 @@
 package dev.faustin0.bus.bot.observability
 
-import cats.Applicative
+import java.io.{ PrintWriter, StringWriter }
+
+import cats.{ Applicative, MonadThrow }
 import cats.effect.Clock
 import cats.syntax.all.*
 import io.circe.Json
 import io.circe.syntax.*
 import org.typelevel.log4cats.SelfAwareStructuredLogger
-import cats.MonadThrow
 
 /** log4cats `SelfAwareStructuredLogger` emitting one AWS Lambda / OpenTelemetry-style JSON object per line.
   *
@@ -14,8 +15,6 @@ import cats.MonadThrow
   * or `LoggerFactory`; keys listed in [[CorrelationKeys]] are lifted into top-level fields.
   */
 object CloudWatchJsonLogger:
-
-  private val MaxStackFrames = 15
 
   def make[F[_]: MonadThrow: Clock](
     service: ServiceInfo,
@@ -124,12 +123,8 @@ object CloudWatchJsonLogger:
       .noSpaces
 
   private def encodeError(e: Throwable): Json =
-    val frames       = Option(e.getStackTrace).fold(Array.empty[StackTraceElement])(_.take(MaxStackFrames))
-    val stackTrace   = Option.when(frames.nonEmpty)(frames.mkString("\n"))
-    val causeSummary = Option(e.getCause).map { c =>
-      val detail = Option(c.getMessage).filter(_.nonEmpty).getOrElse(c.toString)
-      s"${c.getClass.getName}: $detail"
-    }
+    val stackTrace   = formatStackTrace(e)
+    val causeSummary = Option(e.getCause).map(formatThrowableHeader)
     Json
       .obj(
         "type"        -> e.getClass.getName.asJson,
@@ -138,3 +133,29 @@ object CloudWatchJsonLogger:
         "cause"       -> causeSummary.asJson
       )
       .dropNullValues
+
+  private def formatThrowableHeader(t: Throwable): String =
+    val className = t.getClass.getName
+    Option(t.getMessage).map(_.trim).filter(_.nonEmpty).fold(className)(msg => s"$className: $msg")
+
+  private def formatStackTrace(e: Throwable): Option[String] =
+    Option
+      .when(hasStackFrames(e)) {
+        val sw = new StringWriter()
+        e.printStackTrace(new PrintWriter(sw))
+        sw.toString.trim
+      }
+      .filter(_.nonEmpty)
+
+  private def hasStackFrames(root: Throwable): Boolean =
+    val visited = scala.collection.mutable.ArrayBuffer.empty[Throwable]
+
+    def loop(t: Throwable): Boolean =
+      if visited.exists(_ eq t) then false
+      else
+        visited += t
+        Option(t.getStackTrace).exists(_.nonEmpty) ||
+        Option(t.getSuppressed).exists(_.exists(loop)) ||
+        Option(t.getCause).exists(loop)
+
+    loop(root)

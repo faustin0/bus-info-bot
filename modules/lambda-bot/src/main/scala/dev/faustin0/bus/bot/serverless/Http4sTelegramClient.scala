@@ -5,7 +5,7 @@ import scala.util.control.NonFatal
 import cats.effect.Concurrent
 import cats.syntax.all.*
 import dev.faustin0.bus.bot.observability.TraceContext
-import io.circe.{ Decoder, Encoder, Json }
+import io.circe.{ Decoder, Encoder, Json, ParsingFailure }
 import io.circe.parser.decode
 import io.circe.syntax.*
 import org.http4s.{ Header, Headers, Method, Request, Uri }
@@ -88,9 +88,17 @@ object Http4sTelegramClient:
                   Concurrent[F].raiseError(
                     classifyHttpFailure(statusCode, env.description, env.retryAfterSeconds, botToken)
                   )
-                case Left(_)              =>
+                case Left(decodeErr)      =>
+                  val underlying = decodeErr match
+                    case pf: ParsingFailure => Option(pf.underlying).getOrElse(pf)
+                    case df                 => df
                   Concurrent[F].raiseError(
-                    TelegramSendError.TransientApiError(statusCode, "Malformed Telegram API response", None)
+                    TelegramSendError.TransientApiError(
+                      statusCode,
+                      "Malformed Telegram API response",
+                      None,
+                      Some(underlying.scrubMessages(botToken.scrub))
+                    )
                   )
             else
               val envOpt = envelope.toOption
@@ -108,8 +116,33 @@ object Http4sTelegramClient:
           case err: TelegramSendError => err
           case NonFatal(err)          =>
             val raw = Option(err.getMessage).map(_.trim).filter(_.nonEmpty).getOrElse(err.getClass.getSimpleName)
-            TelegramSendError.TransportFailure(botToken.scrub(raw))
+            TelegramSendError.TransportFailure(botToken.scrub(raw), Some(err.scrubMessages(botToken.scrub)))
         }
+
+  // Only exception messages (e.g. http4s-dom FetchClient's TimeoutException with req.uri) can
+  // contain the Telegram bot token URL; stack frames are copied untouched.
+  extension (err: Throwable)
+
+    private[serverless] def scrubMessages(scrub: String => String): Throwable =
+      def loop(current: Throwable, seen: List[Throwable]): Throwable =
+        val nextSeen  = current :: seen
+        val className = current.getClass.getName
+        val detail    = Option(current.getMessage)
+          .map(_.trim)
+          .filter(_.nonEmpty)
+          .fold(className)(m => s"$className: ${scrub(m)}")
+        val nextCause = Option(current.getCause)
+          .filterNot(c => nextSeen.exists(_ eq c))
+          .map(c => loop(c, nextSeen))
+        val copy      = new RuntimeException(detail, nextCause.orNull):
+          override def fillInStackTrace(): Throwable = this
+        Option(current.getStackTrace).foreach(copy.setStackTrace)
+        Option(current.getSuppressed).foreach { suppressed =>
+          suppressed.foreach(s => if !nextSeen.exists(_ eq s) then copy.addSuppressed(loop(s, nextSeen)))
+        }
+        copy
+
+      loop(err, Nil)
 
   private def classifyHttpFailure(
     statusCode: Int,

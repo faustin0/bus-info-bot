@@ -86,9 +86,10 @@ class CloudWatchJsonLoggerSuite extends CatsEffectSuite:
       assertEquals(parse(out.head), Right(expected))
   }
 
-  test("includes error.stack_trace and error.cause when Throwable carries frames and a cause") {
-    val rootCause = new IllegalArgumentException("bad queue arn")
-    val wrapper   = new IllegalStateException("SQS send rejected", rootCause)
+  test("includes error.stack_trace (with full cause chain frames) and error.cause when Throwable carries causes") {
+    val deepCause = new IllegalArgumentException("bad queue arn")
+    val midCause  = new RuntimeException("transport rejected", deepCause)
+    val wrapper   = new IllegalStateException("SQS send rejected", midCause)
     for
       lines <- Ref.of[IO, Vector[String]](Vector.empty)
       logger = CloudWatchJsonLogger.make[IO](
@@ -104,10 +105,39 @@ class CloudWatchJsonLoggerSuite extends CatsEffectSuite:
       assertEquals(errorCursor.get[String]("message"), Right("SQS send rejected"))
       assertEquals(
         errorCursor.get[String]("cause"),
-        Right(s"${rootCause.getClass.getName}: bad queue arn")
+        Right(s"${midCause.getClass.getName}: transport rejected")
       )
       val stack       = errorCursor.get[String]("stack_trace").getOrElse(fail("Expected stack_trace field"))
       assert(stack.nonEmpty, "stack_trace must not be empty for standard Throwables")
+      assert(stack.contains(s"Caused by: ${midCause.getClass.getName}: transport rejected"))
+      assert(stack.contains(s"Caused by: ${deepCause.getClass.getName}: bad queue arn"))
+      deepCause.getStackTrace.headOption.foreach { frame =>
+        assert(stack.contains(frame.toString), s"Expected root cause stack frame '$frame' in:\n$stack")
+      }
+  }
+
+  test("preserves cause stack_trace even when outer Throwable has NoStackTrace") {
+    val rootCause = new IllegalArgumentException("root failure with stack")
+    val wrapper   = new RuntimeException("outer without stack", rootCause) with NoStackTrace
+
+    for
+      lines <- Ref.of[IO, Vector[String]](Vector.empty)
+      logger = CloudWatchJsonLogger.make[IO](
+                 service = ServiceInfo("lambda-ingest"),
+                 sink = recordingSink(lines),
+                 minLevel = LogLevel.Error
+               )
+      _     <- logger.error(wrapper)("Wrapped failure")
+      out   <- lines.get
+    yield
+      val wrappedStack = parse(out.head)
+        .fold(err => fail(err.toString), identity)
+        .hcursor
+        .downField("error")
+        .get[String]("stack_trace")
+        .getOrElse(fail("Expected cause stack_trace even when outer has NoStackTrace"))
+      assert(wrappedStack.contains(s"Caused by: ${rootCause.getClass.getName}: root failure with stack"))
+      rootCause.getStackTrace.headOption.foreach(frame => assert(wrappedStack.contains(frame.toString)))
   }
 
   test("omits optional fields (blank version, blank logger, faas, trace_id, span_id, attributes) when absent") {
