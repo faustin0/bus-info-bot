@@ -51,7 +51,7 @@ lazy val root = (project in file("."))
 
 lazy val serverless = (project in file("modules"))
   .disablePlugins(TpolecatPlugin)
-  .aggregate(observability.js, observability.jvm, lambdaIngest)
+  .aggregate(observability.js, observability.jvm, lambdaIngest, lambdaBot)
   .settings(
     name           := "serverless",
     publish / skip := true
@@ -93,4 +93,13 @@ lazy val lambdaIngest = Project("lambda-ingest", file("modules/lambda-ingest"))
       )
     ),
     libraryDependencies ++= lambdaIngestDependencies ++ lambdaIngestTestDependencies
+  )
+
+lazy val lambdaBot = Project("lambda-bot", file("modules/lambda-bot"))
+  .enablePlugins(ScalaJSPlugin, TpolecatPlugin)
+  .dependsOn(observability.js % "compile->compile;test->test")
+  .settings(
+    scala3JsSettings,
+    name := "lambda-bot",
+    libraryDependencies ++= lambdaBotDependencies ++ lambdaBotTestDependencies
   )

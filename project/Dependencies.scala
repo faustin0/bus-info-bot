@@ -3,6 +3,7 @@ import sbt.*
 object Dependencies {
   val catsEffectVersion          = "3.7.1"
   val http4sVersion              = "0.23.39"
+  val http4sDomVersion           = "0.2.12"
   val testcontainersScalaVersion = "0.44.1"
   val kindProjectorV             = "0.13.4"
   val betterMonadicForV          = "0.3.1"
@@ -61,6 +62,21 @@ object Dependencies {
   )
 
   lazy val lambdaIngestTestDependencies = Seq(
+    "io.circe"      %% "circe-literal"     % circeVersion           % Test,
+    "org.typelevel" %% "munit-cats-effect" % munitCatsEffectVersion % Test
+  )
+
+  lazy val lambdaBotDependencies = Seq(
+    "org.typelevel" %% "cats-effect"   % catsEffectVersion,
+    "org.typelevel" %% "log4cats-core" % log4catsVersion,
+    "org.http4s"    %% "http4s-client" % http4sVersion,
+    "org.http4s"    %% "http4s-circe"  % http4sVersion,
+    "org.http4s"    %% "http4s-dom"    % http4sDomVersion,
+    "io.circe"      %% "circe-core"    % circeVersion,
+    "io.circe"      %% "circe-parser"  % circeVersion
+  )
+
+  lazy val lambdaBotTestDependencies = Seq(
     "io.circe"      %% "circe-literal"     % circeVersion           % Test,
     "org.typelevel" %% "munit-cats-effect" % munitCatsEffectVersion % Test
   )
