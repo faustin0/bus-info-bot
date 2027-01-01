@@ -1,5 +1,5 @@
 variable "aws_region" {
-  description = "AWS region where the serverless ingest stack is deployed."
+  description = "AWS region where the serverless stack is deployed."
   type        = string
   default     = "eu-central-1"
 }
@@ -16,7 +16,7 @@ variable "environment" {
   default     = "prod"
 }
 
-variable "lambda_zip_path" {
+variable "lambda_ingest_zip_path" {
   description = "Path to the lambda-ingest.zip deployment package containing index.mjs."
   type        = string
 }
