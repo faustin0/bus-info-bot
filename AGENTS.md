@@ -12,8 +12,9 @@ Guidelines for coding agents working in `bus-info-bot`. See `README.md` for repo
 The compiler is your best friend: enforce invariants at compile time rather than runtime. Always prefer high-level, idiomatic functional programming and built-in library combinators over low-level manual plumbing, imperative control flow, or throwaway boilerplate:
 
 - **Circe**:
-  - Prefer `Decoder` combinators (`.at`, `.or`, `.ensure`, `.emap`, `.handleError`, `NonEmptyList.reduceLeft(_ or _)`) and Scala 3 derivation (`derives ConfiguredDecoder` / `ConfiguredDecoder.derived` with `Configuration.default.withSnakeCaseMemberNames` or `.withDefaults`) over manual `HCursor`/`ACursor` traversal (`downField` chains) or unnecessary intermediate DTOs.
-  - Decode directly into domain models whenever combinators express the extraction cleanly.
+  - **Let the compiler do the work**: Always prefer Scala 3 derivation (`derives ConfiguredDecoder` / `ConfiguredDecoder.derived` with `Configuration.default.withSnakeCaseMemberNames` or `.withDefaults`) over manual field wiring. Model nested JSON structures as clean nested Scala types (with leaf `Decoder`s for opaque/validated domain types) so the compiler derives readable, single-pass, top-down decoders without manual `HCursor`/`ACursor` traversal (`downField` chains) or inside-out `.at("inner").at("outer")` chains.
+  - Use `Decoder` combinators (`.emap`, `.ensure`, `.or`, `.handleError`, `NonEmptyList.reduceLeft(_ or _)`) for leaf validation and alternatives, and use `.at` (or a top-down `atPath` helper) only sparingly for small, flat extractions or tests.
+  - Preserve Circe `ParsingFailure` and `DecodingFailure` context (`io.circe.parser.parse` + `decodeAccumulating`, using Circe's built-in `Show` and `Throwable` cause chain) in parse error ADTs instead of collapsing errors into context-free flags.
   - In tests, prefer `circe-literal` (`json"""..."""`) for compile-time-validated JSON fixtures and assertions over manual `Json.obj` / `Json.from*` trees.
 - **Cats & Cats Effect**:
   - Use `cats.syntax.all.*` and standard typeclass combinators (`mapN`, `tupled`, `foldK`, `<+>`, `leftMap`, `as`, `void`, `widen`, `handleError`, `handleErrorWith`) instead of ad-hoc patterns like `.flatten.headOption` or manual `match` boilerplate.
@@ -40,9 +41,14 @@ The compiler is your best friend: enforce invariants at compile time rather than
 - **Push fallback and adaptation policies to the boundary that needs them**: When a downstream integration requires a non-empty key, default value, or specific formatting, perform that adaptation at the orchestration or edge layer that talks to that integration.
 - **Do not use booleans to validate** if that makes you lose context.
 
-## Testing Guidelines
+## Testing Guidelines & Principles (Behavior-Driven TDD)
 
 - **Tests must be refactoring-safe**: High-level / application-module tests should verify business behavior, contracts, and invariants — not brittle implementation details. Changing log wording, log level, or internal formatting must not break business tests.
+- **Test behaviors, not implementation details:** Trigger new tests only from observable requirements against the module's public API / Port boundary, never 1:1 for internal classes or helper methods.
+- **No new tests during Refactor:** Extracting internal helpers/types must not add new unit tests; existing behavioral tests must remain green untouched.
+- **Preserve encapsulation:** Never widen visibility (`private`/`internal` → `public`) solely to test internals.
+- **Isolate tests, not classes:** Avoid mocking internal collaborators or asserting internal call sequences; use test doubles only at external I/O boundaries for speed and test isolation.
+- **Delete exploratory tests:** If you write low-level probing tests to figure out a complex internal detail, remove them once the public behavioral tests pass.
 - **Do not re-test `observability` specs in consumer modules**:
   - JSON log schema and CloudWatch EMF wire format are tested exclusively in `modules/observability`.
   - In consumer tests (e.g., `lambda-ingest`, `lambda-bot`), never assert on exact log messages, log levels, or full log JSON objects. Only assert consumer invariants (secrets/tokens never leak; trace propagation works).

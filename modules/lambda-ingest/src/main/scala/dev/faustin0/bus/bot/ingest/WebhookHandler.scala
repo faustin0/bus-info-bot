@@ -59,7 +59,9 @@ final class WebhookHandler[F[_]: {MonadThrow, Clock, UUIDGen, LoggerFactory}](
           metrics.emit(outcomeMetric(result.outcome, elapsed, traceProps))
 
       case HandleResult.Ignored(err) =>
-        reqLogger.warn(Map("reason" -> parseErrorReason(err)))("Malformed or non-update Telegram payload ignored") *>
+        reqLogger.warn(Map("reason" -> parseErrorReason(err)), err)(
+          "Malformed or non-update Telegram payload ignored"
+        ) *>
           metrics.emit(outcomeMetric(result.outcome, elapsed, traceProps))
 
       case HandleResult.Accepted(meta) =>
@@ -113,5 +115,5 @@ object WebhookHandler:
     case SecretVerificationError.TokenMismatch(_, _) => "token_mismatch"
 
   private def parseErrorReason(err: ParseError): String = err match
-    case ParseError.InvalidJson     => "invalid_json"
-    case ParseError.MissingUpdateId => "missing_update_id"
+    case _: ParseError.InvalidJson   => "invalid_json"
+    case _: ParseError.InvalidUpdate => "invalid_update"

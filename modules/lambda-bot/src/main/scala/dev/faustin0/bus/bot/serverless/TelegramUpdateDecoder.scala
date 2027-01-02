@@ -1,31 +1,45 @@
 package dev.faustin0.bus.bot.serverless
 
 import cats.syntax.all.*
-import io.circe.{ Decoder, DecodingFailure, ParsingFailure }
-import io.circe.parser.decode
+import io.circe.Decoder
+import io.circe.derivation.{ Configuration, ConfiguredDecoder }
+import io.circe.parser.parse as parseJson
 
 object TelegramUpdateDecoder:
 
-  private val textMessageDecoder: Decoder[IncomingUpdate] =
-    (
-      Decoder[Long].at("update_id"),
-      Decoder[Long].map(ChatId.apply).at("id").at("chat").at("message"),
-      Decoder[Long].map(MessageId.apply).at("message_id").at("message"),
-      Decoder[Long].at("date").at("message"),
-      Decoder[String]
-        .emap(raw => MessageText.from(raw).toRight("empty message text"))
-        .at("text")
-        .at("message")
-    ).mapN(IncomingUpdate.TextMessage.apply)
+  private given Configuration         = Configuration.default.withSnakeCaseMemberNames
+  private given Decoder[ChatId]       = Decoder.decodeLong.map(ChatId.apply)
+  private given Decoder[MessageId]    = Decoder.decodeLong.map(MessageId.apply)
+  private given Decoder[TelegramChat] = ConfiguredDecoder.derived
 
-  private val unsupportedUpdateDecoder: Decoder[IncomingUpdate] =
-    Decoder[Long].at("update_id").map(IncomingUpdate.Unsupported.apply)
+  final private case class MessageEnvelope(
+    messageId: MessageId,
+    chat: TelegramChat,
+    date: Long,
+    text: Option[String]
+  ) derives ConfiguredDecoder:
 
-  private given Decoder[IncomingUpdate] =
-    textMessageDecoder.or(unsupportedUpdateDecoder)
+    def meta: MessageMeta =
+      MessageMeta(messageId = messageId, chat = chat, date = date)
+
+  final private case class UpdateEnvelope(
+    updateId: Long,
+    message: Option[MessageEnvelope]
+  ) derives ConfiguredDecoder:
+
+    def toDomain: IncomingUpdate =
+      message
+        .flatMap(m => m.text.flatMap(MessageText.from).map(m.meta -> _))
+        .fold(IncomingUpdate.Unsupported(updateId)) { case (meta, text) =>
+          IncomingUpdate.TextMessage(updateId = updateId, meta = meta, text = text)
+        }
 
   def parse(rawBody: String): Either[UpdateParseError, IncomingUpdate] =
-    decode[IncomingUpdate](rawBody).leftMap {
-      case _: ParsingFailure  => UpdateParseError.InvalidJson
-      case _: DecodingFailure => UpdateParseError.InvalidUpdate
-    }
+    parseJson(rawBody) match
+      case Left(pf)    => Left(UpdateParseError.InvalidJson(pf))
+      case Right(json) =>
+        Decoder[UpdateEnvelope]
+          .decodeAccumulating(json.hcursor)
+          .map(_.toDomain)
+          .toEither
+          .leftMap(UpdateParseError.InvalidUpdate.apply)

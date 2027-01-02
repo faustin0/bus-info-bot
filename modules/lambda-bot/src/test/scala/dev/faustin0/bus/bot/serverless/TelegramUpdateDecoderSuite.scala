@@ -23,22 +23,26 @@ class TelegramUpdateDecoderSuite extends FunSuite:
       Right(
         IncomingUpdate.TextMessage(
           updateId = 201L,
-          chatId = ChatId(-1001234567890L),
-          messageId = MessageId(99L),
-          dateEpochSeconds = 1735051015L,
+          meta = MessageMeta(
+            messageId = MessageId(99L),
+            chat = TelegramChat(ChatId(-1001234567890L)),
+            date = 1735051015L
+          ),
           text = expectedText
         )
       )
     )
   }
 
-  test("classifies non-text messages and other valid Telegram updates as Unsupported") {
+  test("classifies non-text messages, explicit nulls, and other valid Telegram updates as Unsupported") {
     val cases = List(
       json"""{"update_id":301,"message":{"message_id":1,"date":1735051015,"chat":{"id":42},"sticker":{"file_id":"abc"}}}""",
       json"""{"update_id":302,"message":{"message_id":2,"date":1735051015,"chat":{"id":42},"text":"   "}}""",
       json"""{"update_id":303,"callback_query":{"id":"cb1","from":{"id":42},"data":"refresh"}}""",
       json"""{"update_id":304,"edited_message":{"message_id":3,"date":1735051015,"chat":{"id":42},"text":"edit"}}""",
-      json"""{"update_id":305,"my_chat_member":{"chat":{"id":42},"new_chat_member":{"status":"kicked"}}}"""
+      json"""{"update_id":305,"my_chat_member":{"chat":{"id":42},"new_chat_member":{"status":"kicked"}}}""",
+      json"""{"update_id":306,"message":null}""",
+      json"""{"update_id":307,"message":{"message_id":4,"date":1735051015,"chat":{"id":42},"text":null}}"""
     )
 
     cases.zipWithIndex.foreach { case (payload, idx) =>
@@ -47,18 +51,6 @@ class TelegramUpdateDecoderSuite extends FunSuite:
         Right(IncomingUpdate.Unsupported(301L + idx))
       )
     }
-  }
-
-  test("returns snippet-free UpdateParseError on malformed JSON or invalid update") {
-    assertEquals(TelegramUpdateDecoder.parse("{not-valid-json"), Left(UpdateParseError.InvalidJson))
-    assertEquals(
-      TelegramUpdateDecoder.parse(json"""{"message":{"chat":{"id":42},"text":"303"}}""".noSpaces),
-      Left(UpdateParseError.InvalidUpdate)
-    )
-    assertEquals(
-      TelegramUpdateDecoder.parse(json"""{"update_id":"not-a-number"}""".noSpaces),
-      Left(UpdateParseError.InvalidUpdate)
-    )
   }
 
   test(

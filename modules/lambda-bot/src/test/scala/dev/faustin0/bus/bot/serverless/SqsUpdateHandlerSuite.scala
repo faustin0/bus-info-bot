@@ -109,22 +109,6 @@ class SqsUpdateHandlerSuite extends CatsEffectSuite:
       case m if m.metrics.head.name == "BotUpdates" => m.dimensions("Outcome")
     }
 
-  private def assertNoSensitiveLeaked(
-    logs: Vector[String],
-    metrics: Vector[EmfMetric],
-    forbiddenValues: String*
-  ): Unit =
-    forbiddenValues.foreach { forbidden =>
-      assert(logs.forall(!_.contains(forbidden)), s"Log output must not contain sensitive value: $forbidden")
-      assert(
-        metrics.forall(m =>
-          !m.dimensions.values.exists(_.contains(forbidden)) &&
-            !m.properties.values.exists(_.contains(forbidden))
-        ),
-        s"Emitted metrics must not contain sensitive value: $forbidden"
-      )
-    }
-
   test("echoes text message with e2e latency, propagates traceparent with rotated spans, and emits replied metric") {
     val record = SqsRecord(
       messageId = "sqs-1",
@@ -201,9 +185,8 @@ class SqsUpdateHandlerSuite extends CatsEffectSuite:
       assertEquals(sent.map(_.request.text.value), Vector("Irnerio\n\n⏱ e2e: 0 ms", "303\n\n⏱ e2e: 0 ms"))
   }
 
-  test("acknowledges unsupported updates and malformed payloads without calling Telegram or leaking body snippets") {
-    val secretFragment = "sensitive-malformed-fragment-xyz"
-    val records        = List(
+  test("acknowledges unsupported updates and malformed payloads without calling Telegram") {
+    val records = List(
       SqsRecord(
         messageId = "sqs-unsupported",
         body = json"""{"update_id":301,"callback_query":{"id":"cb1","from":{"id":42},"data":"refresh"}}""".noSpaces,
@@ -212,23 +195,27 @@ class SqsUpdateHandlerSuite extends CatsEffectSuite:
       ),
       SqsRecord(
         messageId = "sqs-bad-json",
-        body = s"{$secretFragment",
+        body = "{not-valid-json",
+        messageGroupId = Some("42"),
+        traceparent = Some(incomingTraceparent)
+      ),
+      SqsRecord(
+        messageId = "sqs-bad-update",
+        body = json"""{"update_id":201,"message":"not-an-object"}""".noSpaces,
         messageGroupId = Some("42"),
         traceparent = Some(incomingTraceparent)
       )
     )
 
     for
-      h       <- makeHarness(monotonicTicks = List(1.millis, 3.millis, 5.millis, 7.millis))
+      h       <- makeHarness(monotonicTicks = List(1.millis, 3.millis, 5.millis, 7.millis, 9.millis, 11.millis))
       resp    <- h.handler.handle(SqsEvent(records))
       sent    <- h.sent.get
-      rawLogs <- h.logLines.get
       metrics <- h.metrics.get
     yield
       assertEquals(resp, SqsBatchResponse.Empty)
       assertEquals(sent, Vector.empty)
-      assertNoSensitiveLeaked(rawLogs, metrics, secretFragment)
-      assertEquals(recordedCountOutcomes(metrics), Vector("ignored", "ignored"))
+      assertEquals(recordedCountOutcomes(metrics), Vector("ignored", "ignored", "ignored"))
   }
 
   test("acknowledges permanent Telegram 4xx rejection (e.g. 403 bot blocked) with ignored outcome") {

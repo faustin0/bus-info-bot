@@ -1,5 +1,8 @@
 package dev.faustin0.bus.bot.serverless
 
+import cats.data.NonEmptyList
+import cats.syntax.all.*
+import io.circe.{ Error, ParsingFailure }
 import org.http4s.Uri
 
 opaque type BotToken = String
@@ -71,21 +74,31 @@ enum BotOutcome(val value: String):
   case Ignored extends BotOutcome("ignored")
   case Error   extends BotOutcome("error")
 
+final case class TelegramChat(id: ChatId)
+
+/** Common Telegram `Message` metadata (`date` is Unix time in epoch seconds). */
+final case class MessageMeta(
+  messageId: MessageId,
+  chat: TelegramChat,
+  date: Long
+)
+
 enum IncomingUpdate:
 
   case TextMessage(
     updateId: Long,
-    chatId: ChatId,
-    messageId: MessageId,
-    dateEpochSeconds: Long,
+    meta: MessageMeta,
     text: MessageText
   )
 
   case Unsupported(updateId: Long)
 
-enum UpdateParseError:
-  case InvalidJson
-  case InvalidUpdate
+enum UpdateParseError(detail: String, cause: Throwable) extends RuntimeException(detail, cause):
+
+  case InvalidJson(parsingFailure: ParsingFailure) extends UpdateParseError(parsingFailure.show, parsingFailure)
+
+  case InvalidUpdate(failures: NonEmptyList[Error])
+      extends UpdateParseError(failures.map(_.show).toList.mkString("; "), failures.head)
 
 final case class SendMessageRequest(
   chatId: ChatId,

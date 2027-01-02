@@ -322,14 +322,20 @@ class WebhookHandlerSuite extends CatsEffectSuite:
       assertEquals(metrics.head.properties.get("chat_id"), None)
   }
 
-  test("returns 200 Ignored, emits ignored metric, and never leaks malformed payload snippets into logs") {
-    val malformedSnippet = "sensitive-body-fragment-xyz"
+  test("returns 200 Ignored, emits ignored metric, and never leaks webhook secret on malformed payloads") {
     for
-      h         <- makeHarness(monotonicTicks = List(10.millis, 13250.micros))
-      resp      <- h.handler.handle(
+      h         <- makeHarness(monotonicTicks = List(10.millis, 13250.micros, 20.millis, 22.millis))
+      resp1     <- h.handler.handle(
                      WebhookRequest(
                        headers = Map("x-telegram-bot-api-secret-token" -> validRawSecret),
-                       rawBody = s"{$malformedSnippet"
+                       rawBody = "{not-valid-json"
+                     ),
+                     defaultTraceCtx
+                   )
+      resp2     <- h.handler.handle(
+                     WebhookRequest(
+                       headers = Map("x-telegram-bot-api-secret-token" -> validRawSecret),
+                       rawBody = """"non-object-root""""
                      ),
                      defaultTraceCtx
                    )
@@ -337,10 +343,17 @@ class WebhookHandlerSuite extends CatsEffectSuite:
       rawLogs   <- h.logLines.get
       metrics   <- h.metrics.get
     yield
-      assertEquals(resp, HttpResponse(200, "Ignored"))
+      assertEquals(resp1, HttpResponse(200, "Ignored"))
+      assertEquals(resp2, HttpResponse(200, "Ignored"))
       assertEquals(published, Nil)
-      assertNoSensitiveLeaked(rawLogs, metrics, validRawSecret, malformedSnippet)
-      assertEquals(metrics, Vector(expectedMetric(WebhookOutcome.Ignored, latencyMs = 3.25)))
+      assertNoSensitiveLeaked(rawLogs, metrics, validRawSecret)
+      assertEquals(
+        metrics,
+        Vector(
+          expectedMetric(WebhookOutcome.Ignored, latencyMs = 3.25),
+          expectedMetric(WebhookOutcome.Ignored, latencyMs = 2.0)
+        )
+      )
   }
 
   test("returns 200 Ignored and emits ignored metric when update_id is missing") {

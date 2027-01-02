@@ -51,10 +51,10 @@ final class SqsUpdateHandler[F[_]: {MonadThrow, Clock, UUIDGen, LoggerFactory}](
   ): F[RecordResult] =
     for
       nowMillis    <- Clock[F].realTime.map(_.toMillis)
-      e2eMs         = computeE2eLatencyMs(nowMillis, msg.dateEpochSeconds)
+      e2eMs         = computeE2eLatencyMs(nowMillis, msg.meta.date)
       replyText     = msg.text.appendFooter(s"⏱ e2e: $e2eMs ms")
       outboundSpan <- traceCtx.childSpan[F]
-      sendRes      <- telegram.sendMessage(SendMessageRequest(msg.chatId, replyText), outboundSpan).attempt
+      sendRes      <- telegram.sendMessage(SendMessageRequest(msg.meta.chat.id, replyText), outboundSpan).attempt
     yield sendRes.fold(
       {
         case err: TelegramSendError.PermanentClientError => RecordResult.PermanentRejection(msg, err)
@@ -76,7 +76,7 @@ final class SqsUpdateHandler[F[_]: {MonadThrow, Clock, UUIDGen, LoggerFactory}](
     result match
       case RecordResult.InvalidPayload(err) =>
         val logCtx = sqsProp + ("reason" -> parseErrorReason(err))
-        reqLogger.warn(logCtx)("Malformed or non-update SQS payload ignored") *>
+        reqLogger.warn(logCtx, err)("Malformed or non-update SQS payload ignored") *>
           BotMetrics.emitOutcome(metrics, result.outcome, elapsed, traceProps ++ sqsProp)
 
       case RecordResult.UnsupportedUpdate(updateId) =>
@@ -142,12 +142,12 @@ object SqsUpdateHandler:
   private def metaContext(msg: IncomingUpdate.TextMessage): Map[String, String] =
     Map(
       "update_id" -> msg.updateId.toString,
-      "chat_id"   -> msg.chatId.value.toString
+      "chat_id"   -> msg.meta.chat.id.value.toString
     )
 
   private def parseErrorReason(err: UpdateParseError): String = err match
-    case UpdateParseError.InvalidJson   => "invalid_json"
-    case UpdateParseError.InvalidUpdate => "invalid_update"
+    case _: UpdateParseError.InvalidJson   => "invalid_json"
+    case _: UpdateParseError.InvalidUpdate => "invalid_update"
 
   private def deliveryErrorReason(err: Throwable): String = err match
     case _: TelegramSendError.Unauthorized      => "telegram_unauthorized"

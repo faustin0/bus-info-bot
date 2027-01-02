@@ -1,6 +1,8 @@
 package dev.faustin0.bus.bot.ingest
 
-import io.circe.{ Decoder, Encoder, Json }
+import cats.data.NonEmptyList
+import cats.syntax.all.*
+import io.circe.{ Decoder, DecodingFailure, Encoder, Json, ParsingFailure }
 import io.circe.derivation.{ Configuration, ConfiguredDecoder }
 
 opaque type WebhookSecret = String
@@ -67,6 +69,9 @@ enum SecretVerificationError:
   case MissingHeader
   case TokenMismatch(providedLength: Int, expectedLength: Int)
 
-enum ParseError:
-  case InvalidJson
-  case MissingUpdateId
+enum ParseError(detail: String, cause: Throwable) extends RuntimeException(detail, cause):
+
+  case InvalidJson(parsingFailure: ParsingFailure) extends ParseError(parsingFailure.show, parsingFailure)
+
+  case InvalidUpdate(failures: NonEmptyList[DecodingFailure])
+      extends ParseError(failures.map(_.show).toList.mkString("; "), failures.head)
