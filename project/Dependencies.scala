@@ -8,7 +8,7 @@ object Dependencies {
   val kindProjectorV             = "0.13.4"
   val betterMonadicForV          = "0.3.1"
   val circeVersion               = "0.14.17"
-  val dynamodbVersion            = "2.60.4"
+  val dynamodbVersion            = "2.61.7"
   val log4catsVersion            = "2.8.0"
   val canoeVersion               = "0.6.0"
   val fs2Version                 = "3.16.0"
